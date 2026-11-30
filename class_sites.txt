@@ -61,3 +61,20 @@
 0223c2  hero picture tiles 0x58E + 3 * hero
 0074b2  message naming the hero: table 0x7506[hero + 1] (texts 0x278D1...)
 007bac  message naming the hero: table 0x7C0A[hero + 1]
+005380  hit grunt: table 0x26D7E[32 * hero + random] -> 0x1F5E8 (2 when +$1A1 is set; user 2026-11-24: Blue Wizard online made Valkyrie sounds)
+005ab6  power-up bonuses: table 0x26C9E/0x26CBE[8 * hero] -> +$26A/+$26C/+$26E (2026-11-28, Quest character select)
+022ce8  per-hero animation routine: table 0x22CFC[hero] (sets $1F from 0x22F0C...)
+010046  Quest shop item table 0x29462 (+ 0x20 * hero)
+0100da  Quest shop table 0x28C42 (+ 0x80 * hero)
+011260  Quest upgrade price: table 0x112CE[16 * hero + stat]
+01129a  Quest upgrade price: table 0x112CE[16 * hero + 2 * stat]
+0113f8  Quest equipment names (armour $298): table 0x292C2 + 0x20 * hero
+011434  Quest equipment names ($29A): table 0x29342 + 0x20 * hero
+011470  Quest equipment names ($29C): table 0x293C2 + 0x20 * hero
+0116d2  Quest equipment bonuses: (a1)/(a2) + 0x80 * hero -> stats, +$27E
+0121f0  Quest default name: table 0x3192C (THOR THYRA MERLIN QUESTOR) -> +$16F
+012a70  Quest password: the hero class (2 bits); the decoder side is the wrapper pw_decode (0x12C08) in g4mods.c
+017ef4  Record default name: table 0x3192C -> +$1C3
+018830  Record screen: hero name table 0x3191C (WARRIOR ...)
+0183ee  Record password (system B): the hero class written (2 bits)
+018596  Record password: the class read back must equal the chosen hero -> the wrapper rec_pw_decode (0x18542) tries each hero

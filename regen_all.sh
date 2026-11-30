@@ -12,5 +12,6 @@ $PY -I lift.py irq 1b936=hblank_cont --keep-going --closure=1b800-1bc00
 $PY -I lift_all.py
 $PY -I lift.py options 24102 241a4 241b6 245c4 24668 --keep-going --closure=400-100000   # Options menu handlers: two-level table 0x24096 (per mode) lift_missing cannot follow
 $PY -I lift.py quest 11e96 --keep-going --closure=400-100000   # called only from hand-written quest_next (c/g4_levelend.c), which lift_missing does not scan
+$PY -I lift.py stagefx 143e8 15e14 15caa 1530c --keep-going --closure=400-100000   # level-start effect table 0x143AC (via 0x14312, jsr (a5)): lift_missing cannot follow it (GAUNTLET III crash, 2026-11-27)
 $PY -I lift_missing.py
 $PY -I lift_z80.py

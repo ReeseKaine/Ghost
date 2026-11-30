@@ -291,6 +291,7 @@ int main(int argc, char **argv)
         if (icount % 30000 == 0) vcount = 0;
         if (icount % 300 == 0) vcount++;
         if (icount % 30000 == 29999 && !getenv("A8NONMI")) nmi_vbl();
+        if (PC == 0x1136 && getenv("A8MAZE")) mem[0x12A2] = (uint8_t)atoi(getenv("A8MAZE"));   /* test: the maze loader loads maze N */
         if (!step()) break;
     }
     if (getenv("A8DECODE") && disk[1]) {            /* run the game's maze unpacker on each maze of disk 2 */

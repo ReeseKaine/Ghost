@@ -15,11 +15,10 @@ C translation of the original game (the
 - a launcher (video, audio, graphics packs, and "Build the data files" from your own ROMs);
 - **GAUNTLET II**: the 117 arcade Gauntlet II mazes with their rules, narration, sound effects,
   dragon, thief and mugger, treasure rooms and attract screens;
-- **GAUNTLET III**: the Atari 8-bit Gauntlet's Deeper Dungeons mazes (from the Atari disk or the
-  Commodore 64 tape) plus the Atari's own mazes, with its treasure rooms and colours. (Why call
-  it that? The Deeper Dungeons were the original game's real follow-up, while the two different
-  games actually sold as Gauntlet III play nothing like it. The less spoken about the real
-  Gauntlet III, the better.)
+- **DEEPER DUNGEONS**: the Atari 8-bit Gauntlet's Deeper Dungeons mazes (from the Atari disk or the
+  Commodore 64 tape) plus the Atari's own mazes, with its treasure rooms and colours;
+- **GAUNTLET III** (being built): the NES Gauntlet's quest as a Quest mode, starting from Gauntlet 4's
+  Quest Hub with the towers renamed as the five Labyrinths;
 - arcade colours, a Start Level choice, graphics packs (replacement pictures at higher
   resolution), recorded music, and online play for up to 4 players.
 
@@ -54,6 +53,7 @@ content, so the file names do not matter) and makes the matching data files next
 | arcade Gauntlet (`gauntlet.zip`, non-merged MAME set) | `arcade_colours.txt` |
 | arcade Gauntlet II (`gaunt2.zip`, non-merged MAME set) | `gauntlet2_levels.bin`, `g2_sprites.bin`, `g2_speech.bin`, `g2_sfx.bin`, `g2_attract.bin` |
 | Atari 8-bit Deeper Dungeons (`.atr`) or C64 Deeper Dungeons tape (`.tap`), optionally the Atari Gauntlet side 2 (`.atr`) or C64 Gauntlet cartridge (`.crt`) | `gauntlet3_levels.bin` |
+| or a Midway Arcade Treasures disc image (`.iso`/`.gcm`/`.chd`: MAT1 GameCube/Xbox/PS2, Extended Play PSP = Gauntlet; MAT2 GameCube/Xbox/PS2 = Gauntlet II) | the same (`g2_speech.bin` and `g2_sfx.bin` from the disc's own recordings: the discs have no sound board ROMs) |
 | the Gauntlet 4 ROM | `g4_music.bin` (the music, recorded in the background) |
 
 The older Python converters (`make_data.sh` and the `*.py` scripts) still work but are no longer
