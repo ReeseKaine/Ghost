@@ -41,7 +41,10 @@
 #include "g4audio.h"
 #include "g4extract.h"
 #include "g4launch.h"
+#include "matdisc.h"
+#include "chd.h"
 #include "g4data.h"
+#include "nesmusic.h"
 #include "g4pack.h"
 #include "g2run.h"
 #include "g4music.h"
@@ -76,6 +79,7 @@ static struct {
     int line, vb, hb;
 } vdp;
 
+uint32_t vtrace_dma_src;                                /* (G4VTRACE: the DMA source of the word being written) */
 static int dma_len(void) { int n = vdp.reg[19] | (vdp.reg[20] << 8); return n ? n : 0x10000; }
 
 static void vdp_store(uint16_t w)
@@ -86,6 +90,11 @@ static void vdp_store(uint16_t w)
             extern uint32_t dbg_last_call_x(void); static int n;
             uint16_t base = (uint16_t)((vdp.reg[3] & 0x3C) << 10), row = (uint16_t)atoi(getenv("G4WTRACE"));
             if (n < 60 && vdp.addr >= base + row * 128 && vdp.addr < base + row * 128 + 128) { n++; fprintf(stderr, "window row %d col %d = %04X after call %06X\n", row, (vdp.addr - base - row * 128) / 2, w, dbg_last_call_x()); }
+        }
+        if (getenv("G4VTRACE")) {                        /* test aid: who writes VRAM bytes lo-hi (hex), e.g. G4VTRACE=6E0-880 */
+            extern uint32_t dbg_last_call_x(void); static int n; static unsigned lo, hi; extern uint32_t vtrace_dma_src;
+            if (!hi) sscanf(getenv("G4VTRACE"), "%x-%x", &lo, &hi);
+            if (n < 200000 && vdp.addr >= lo && vdp.addr < hi) { n++; extern uint32_t vtrace_ret; fprintf(stderr, "vram %04X = %04X after call %06X (address set from %06X) dma src %06X\n", vdp.addr, w, dbg_last_call_x(), vtrace_ret, vtrace_dma_src); }
         }
         break;
     case 3: vdp.cram[(vdp.addr >> 1) & 63] = w & 0x0EEE; break;
@@ -101,7 +110,8 @@ static void vdp_dma(void)
     int kind = vdp.reg[23] >> 6, n = dma_len();
     if (kind <= 1) {                                       /* 68000 memory -> VDP */
         uint32_t src = ((uint32_t)(vdp.reg[23] & 0x7F) << 17) | ((uint32_t)vdp.reg[22] << 9) | ((uint32_t)vdp.reg[21] << 1);
-        while (n--) { uint32_t a = src & 0xFFFFFF; vdp_store((uint16_t)((g4_mem[a] << 8) | g4_mem[a + 1])); src += 2; }
+        while (n--) { uint32_t a = src & 0xFFFFFF; vtrace_dma_src = a; vdp_store((uint16_t)((g4_mem[a] << 8) | g4_mem[a + 1])); src += 2; }
+        vtrace_dma_src = 0;
         vdp.code &= ~0x20;
     } else if (kind == 2) {
         vdp.fill = 1;                                      /* the next data write starts it */
@@ -314,6 +324,9 @@ static uint16_t pinfo_ent[224][320]; static uint8_t pinfo_lx[224][320], pinfo_ly
 static uint32_t fb_plane[224][320], ovl_px[224][320];
 static uint8_t pic_id1[224][320], pic_lx[224][320], pic_ly[224][320], pic_sc8[224][320];
 static uint16_t scov_ent[224][320]; static uint8_t scov_lxy[224][320], scov_has[224][320], spr_won[224][320];
+static uint16_t swin_ent[224][320]; static uint8_t swin_lxy[224][320];
+static uint32_t line_rgb[224][64];                      /* palette packs: each line's 64 colours as drawn (the game changes
+                                                           colours partway down the screen, e.g. for the panel) */   /* the sprite the game's pixel came from (spr_won) */
 enum { PI_NONE, PI_PLANE };
 extern int mods_pic_id, mods_pic_x, mods_pic_y, mods_pic_scale;
 int mods_pic_size(int id, int *w, int *h);
@@ -327,6 +340,7 @@ static uint32_t maroon(uint32_t o)                     /* their light maroon tin
     return (uint32_t)(r << 16 | g << 8 | bl);
 }
 static int mug_on, mug_x, mug_y; static const uint8_t *mug_px;   /* the mugger's own picture this frame */
+static int n_poi, poi_xy[2 * 64]; static const uint8_t *poi_px;   /* skull flasks over poisoned food this frame */
 static int in_tint(int x, int y)
 {
     int b;
@@ -375,6 +389,15 @@ static int tile_px(uint16_t entry, int x, int y)
     return (x & 1) ? (vdp.vram[a] & 15) : (vdp.vram[a] >> 4);
 }
 
+/* ZOOM (SHOP, user 2026-11-30): the play area seen from further away. After a frame, zoom_frame() renders the maze
+   again in screen-sized passes with a virtual camera shift (zdx, zdy: the planes and sprites move together, sprites
+   wrapped to the 512-pixel maze, the window plane off) into zview, then builds fb_hd (3x) from it: the play area from
+   the wider view, the panel from fb. zoom_pass is set while a pass runs. */
+static int zdx, zdy, zoom_pass;
+static uint8_t zextra[256][8]; static int n_zextra;      /* ZOOM: sprite records not in the hardware table */
+static uint8_t win_opq[224][320];                       /* ZOOM: the window plane is opaque here (hint boxes over the maze) */
+static int zoom_on;                                       /* this frame was zoomed (zout shows it) */
+static uint32_t *zout; static int zo_w, zo_h, zo_pw;      /* ZOOM: the picture (zo_pw x 224 game pixels at zo_w x zo_h) */
 static void render_line(int y)
 {
     int W = screen_w(), cells = W / 8, x;
@@ -387,9 +410,10 @@ static void render_line(int y)
     uint32_t hsa = hs + (hmode == 0 ? 0 : hmode == 2 ? (uint32_t)(y & ~7) * 4 : (uint32_t)y * 4);
     int hsA = ((vdp.vram[hsa] << 8) | vdp.vram[hsa + 1]) & 0x3FF, hsB = ((vdp.vram[hsa + 2] << 8) | vdp.vram[hsa + 3]) & 0x3FF;
     int win_h = vdp.reg[17] & 0x1F, win_right = vdp.reg[17] & 0x80, win_v = vdp.reg[18] & 0x1F, win_down = vdp.reg[18] & 0x80;
-    int in_win_rows = win_down ? (y >= win_v * 8) : (y < win_v * 8);
+    int in_win_rows = !zoom_pass && (win_down ? (y >= win_v * 8) : (y < win_v * 8));
     static long tint_frame = -1;
-    uint8_t spr_c[320]; uint8_t spr_p[320]; uint8_t spr_h[320]; uint16_t spr_ent[320]; uint8_t spr_lxy[320], spr_cov[320];   /* spr_h: 1 + the player whose tiles (character select colours) */
+    uint8_t spr_c[320]; uint8_t spr_p[320]; uint8_t spr_h[320]; uint16_t spr_ent[320]; uint8_t spr_lxy[320], spr_cov[320];
+    uint16_t spr_went[320]; uint8_t spr_wlxy[320];      /* graphics packs: the sprite whose pixel won */   /* spr_h: 1 + the player whose tiles (character select colours) */
     int s, n;
 
     if (!(vdp.reg[1] & 0x40)) {                         /* display disabled: the backdrop colour only */
@@ -399,14 +423,15 @@ static void render_line(int y)
     }
     /* sprites on this line: the first (lowest link order) opaque pixel wins */
     memset(spr_c, 0, sizeof spr_c); memset(spr_p, 0, sizeof spr_p); memset(spr_h, 0, sizeof spr_h); memset(spr_cov, 0, sizeof spr_cov);
-    if (tint_frame != frame_no) { tint_frame = frame_no; n_tint = mods_tint_boxes(tint_box, 16); mug_on = mods_mugger_box(&mug_x, &mug_y, &mug_px); }
-    for (s = 0, n = 0; n < 80; n++) {
-        uint32_t e = sat + (uint32_t)s * 8;
-        int sy = ((vdp.vram[e] << 8 | vdp.vram[e + 1]) & 0x3FF) - 128;
-        int size = vdp.vram[e + 2], link = vdp.vram[e + 3] & 0x7F;
-        uint16_t attr = (uint16_t)(vdp.vram[e + 4] << 8 | vdp.vram[e + 5]);
-        int sx = ((vdp.vram[e + 6] << 8 | vdp.vram[e + 7]) & 0x1FF) - 128;
-        int sw = ((size >> 2) & 3) + 1, sh = (size & 3) + 1;
+    if (tint_frame != frame_no) { tint_frame = frame_no; n_tint = mods_tint_boxes(tint_box, 16); mug_on = mods_mugger_box(&mug_x, &mug_y, &mug_px); n_poi = mods_poison_boxes(poi_xy, 64, &poi_px); }
+    for (s = 0, n = 0; n < 80 + (zoom_pass ? n_zextra : 0); n++) {
+        const uint8_t *ev; int sy, size, link, sx, sw, sh; uint16_t attr;
+        if (n < 80) ev = vdp.vram + sat + (uint32_t)s * 8;
+        else ev = zextra[n - 80];                        /* ZOOM: objects the 80-sprite table left out */
+        sy = ((ev[0] << 8 | ev[1]) & 0x3FF) - 128; size = ev[2]; link = ev[3] & 0x7F;
+        attr = (uint16_t)(ev[4] << 8 | ev[5]); sx = ((ev[6] << 8 | ev[7]) & 0x1FF) - 128;
+        if (zoom_pass) { sx = ((sx - zdx + 64) & 511) - 64; sy = ((sy - zdy + 64) & 511) - 64; }   /* (the 512-pixel maze) */
+        sw = ((size >> 2) & 3) + 1; sh = (size & 3) + 1;
         if (y >= sy && y < sy + sh * 8) {
             int ry = y - sy, cx;
             if (attr & 0x1000) ry = sh * 8 - 1 - ry;
@@ -422,28 +447,33 @@ static void render_line(int y)
                 ci = tile_px(t, rx & 7, ry & 7);
                 if (ci) {
                     spr_c[px] = (uint8_t)(((attr >> 13) & 3) * 16 + ci); spr_p[px] = (attr >> 15) & 1;
+                    spr_went[px] = (uint16_t)(t | (attr & 0xF800)); spr_wlxy[px] = (uint8_t)((cx & 7) | ((y - sy) & 7) << 3);
                     if (!(attr & 0x6000) && t < 52) spr_h[px] = (uint8_t)(1 + (t < 36 ? t / 9 : (t - 36) / 4));
                 }
             }
         }
-        if (!link) break;
-        s = link;
+        if (n < 80) { if (!link) { if (zoom_pass && n_zextra) { n = 79; continue; } break; } s = link; }
     }
 
+    if (pack_palette && pack_info_on) for (x = 0; x < 64; x++) line_rgb[y][x] = ((ovr_mask >> x) & 1) ? ovr_rgb[x] : rgb(vdp.cram[x]);
     for (x = 0; x < W; x++) {
         int col = x / 16, layer_c[3] = {0, 0, 0}, layer_p[3] = {0, 0, 0}, k, best = -1, best_l = -1, ci;
         uint32_t ovl = 0; uint16_t pent[2] = {0, 0}; uint8_t plxy[2] = {0, 0}; int pic = -1, pic_x = 0, pic_y = 0, pic_sc = 256;
         int vsA = vdp.vsram[vcol ? (col * 2) % 40 : 0] & 0x3FF, vsB = vdp.vsram[vcol ? (col * 2 + 1) % 40 : 1] & 0x3FF;
-        int in_win = in_win_rows || (win_right ? (x >= win_h * 16) : (x < win_h * 16));
+        int in_win = !zoom_pass && (in_win_rows || (win_right ? (x >= win_h * 16) : (x < win_h * 16)));
         /* plane B */
         {
-            int px = (x - hsB) & (psw * 8 - 1), py = (y + vsB) & (psh * 8 - 1);
+            int px = (x - hsB + zdx) & (psw * 8 - 1), py = (y + vsB + zdy) & (psh * 8 - 1);
             uint32_t a = bb + (uint32_t)((py / 8) * psw + px / 8) * 2;
             uint16_t ent = (uint16_t)(vdp.vram[a & 0xFFFF] << 8 | vdp.vram[(a + 1) & 0xFFFF]);
             ci = tile_px(ent, px & 7, py & 7);
             if (ci) { layer_c[0] = ((ent >> 13) & 3) * 16 + ci; layer_p[0] = ent >> 15; }
             pent[0] = ent; plxy[0] = (uint8_t)((px & 7) | (py & 7) << 3);
             ovl = mods_overlay_px(px, py, frame_no);     /* Gauntlet II features on the maze (plane B in play) */
+            if (!ovl && mods_floor_on) {                 /* Gauntlet II's own floors: only on Gauntlet IV's floor tiles */
+                unsigned tn = ent & 0x7FF;
+                if (mods_floor_tiles[tn >> 3] & (1u << (tn & 7))) ovl = mods_floor_px(px, py);
+            }
             if (pack_info_on) { pic = mods_pic_id; pic_x = mods_pic_x; pic_y = mods_pic_y; pic_sc = mods_pic_scale; }
         }
         /* plane A, or the window */
@@ -454,8 +484,10 @@ static void render_line(int y)
             ci = tile_px(ent, x & 7, y & 7);
             if (ci) { layer_c[1] = ((ent >> 13) & 3) * 16 + ci; layer_p[1] = ent >> 15; }
             pent[1] = ent; plxy[1] = (uint8_t)((x & 7) | (y & 7) << 3);
+            win_opq[y][x] = ci != 0;
         } else {
-            int px = (x - hsA) & (psw * 8 - 1), py = (y + vsA) & (psh * 8 - 1);
+            if (!zoom_pass) win_opq[y][x] = 0;
+            int px = (x - hsA + zdx) & (psw * 8 - 1), py = (y + vsA + zdy) & (psh * 8 - 1);
             uint32_t a = ba + (uint32_t)((py / 8) * psw + px / 8) * 2;
             uint16_t ent = (uint16_t)(vdp.vram[a & 0xFFFF] << 8 | vdp.vram[(a + 1) & 0xFFFF]);
             ci = tile_px(ent, px & 7, py & 7);
@@ -471,17 +503,36 @@ static void render_line(int y)
         if (best < 0) best = vdp.reg[7] & 0x3F;
         fb[y][x] = ((ovr_mask >> best) & 1) ? ovr_rgb[best] : rgb(vdp.cram[best]);
         if (best_l == 2 && spr_h[x]) { uint32_t rc; if (hero_recolour(spr_h[x] - 1, best & 15, vdp.cram[best], &rc)) fb[y][x] = rc; }
-        else if (best_l == 2 && n_tint && in_tint(x, y)) fb[y][x] = maroon(fb[y][x]);   /* super sorcerers */
+        else if (best_l == 2 && n_tint && in_tint(x + zdx, y + zdy)) fb[y][x] = maroon(fb[y][x]);   /* super sorcerers */
         if (ovl && best_l == 0) fb[y][x] = ovl & 0xFFFFFF;   /* only where the maze shows: under sprites,
                                                                  not over the status panel (plane A) */
-        if (mug_on && x >= mug_x && x < mug_x + 24 && y >= mug_y && y < mug_y + 24 && (best_l == 2 || best_l == 0)) {
-            const uint8_t *q = mug_px + 4 * ((y - mug_y) * 24 + (x - mug_x));   /* the mugger's own picture */
+        if (mug_on && x + zdx >= mug_x && x + zdx < mug_x + 24 && y + zdy >= mug_y && y + zdy < mug_y + 24 && (best_l == 2 || best_l == 0)) {
+            const uint8_t *q = mug_px + 4 * ((y + zdy - mug_y) * 24 + (x + zdx - mug_x));   /* the mugger's own picture */
             if (q[3] >= 128) fb[y][x] = (uint32_t)(q[0] << 16 | q[1] << 8 | q[2]);
             else if (best_l == 2) {                     /* hide Gauntlet 4's thief there: what is under the sprites */
                 int ub = -1, l2;
                 for (k = 0; k < 6; k++) { l2 = k % 3; if (l2 != 2 && layer_c[l2] && layer_p[l2] == k / 3) ub = layer_c[l2]; }
                 if (ub < 0) ub = vdp.reg[7] & 0x3F;
                 fb[y][x] = ovl ? ovl & 0xFFFFFF : ((ovr_mask >> ub) & 1) ? ovr_rgb[ub] : rgb(vdp.cram[ub]);
+            }
+        }
+        if (n_poi && (best_l == 0 || (best_l == 2 && !spr_h[x]))) {   /* poisoned food: the skull flask over its
+                                                           food sprite (heroes stay on top) */
+            int j;
+            for (j = 0; j < n_poi; j++) {
+                int bx = x + zdx - poi_xy[2 * j], by = y + zdy - poi_xy[2 * j + 1];
+                if (bx < 0 || bx >= 24 || by < 0 || by >= 24) continue;
+                {   const uint8_t *q = poi_px + 4 * (by * 24 + bx);
+                    if (q[3] >= 128) fb[y][x] = (uint32_t)(q[0] << 16 | q[1] << 8 | q[2]);
+                    else if (best_l == 2 && bx >= 4 && bx < 20 && by >= 4 && by < 20) {   /* hide the food sprite (its 16x16
+                                                           square only): what is under the sprites */
+                        int ub = -1, l2;
+                        for (k = 0; k < 6; k++) { l2 = k % 3; if (l2 != 2 && layer_c[l2] && layer_p[l2] == k / 3) ub = layer_c[l2]; }
+                        if (ub < 0) ub = vdp.reg[7] & 0x3F;
+                        fb[y][x] = ovl ? ovl & 0xFFFFFF : ((ovr_mask >> ub) & 1) ? ovr_rgb[ub] : rgb(vdp.cram[ub]);
+                    }
+                }
+                break;
             }
         }
         if (pack_info_on) {                             /* graphics packs (pack_frame) */
@@ -498,6 +549,7 @@ static void render_line(int y)
             pinfo_has[y][x] = ul >= 0 ? PI_PLANE : PI_NONE;
             if (ul >= 0) { pinfo_ent[y][x] = pent[ul]; pinfo_lx[y][x] = plxy[ul] & 7; pinfo_ly[y][x] = plxy[ul] >> 3; }
             spr_won[y][x] = best_l == 2;
+            if (best_l == 2) { swin_ent[y][x] = spr_went[x]; swin_lxy[y][x] = spr_wlxy[x]; }
             scov_has[y][x] = spr_cov[x] && (pri || !((layer_c[0] && layer_p[0]) || (layer_c[1] && layer_p[1])));
             if (scov_has[y][x]) { scov_ent[y][x] = spr_ent[x]; scov_lxy[y][x] = spr_lxy[x]; }
         }
@@ -579,6 +631,8 @@ static int use_window;
 /* video settings (launcher: --resolution WxH, --display, --aspect, --pack) */
 static int video_w = 960, video_h = 672, video_display, video_aspect;   /* display 0 window 1 fullscreen 2 borderless;
                                                           aspect 0 4:3 1 square pixels 2 stretch 3 sharp */
+static int video_wide;                                  /* --widescreen: 16:9, a wider play area (with a bought zoom) */
+int host_widescreen(void) { return video_wide; }
 static char video_pack[128];                           /* graphics pack (loading: to come) */
 /* sound output: --wav FILE (16-bit stereo at AUDIO_RATE, header patched at exit) */
 static FILE *wav; static uint32_t wav_frames;
@@ -804,6 +858,8 @@ static void net_wait_events(void)
     SDL_Event ev;
     while (SDL_PollEvent(&ev))
         if (ev.type == SDL_EVENT_QUIT || (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_ESCAPE)) { SDL_Quit(); exit(0); }
+        else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) controller_open(ev.gdevice.which);   /* (pads found at start-up arrive */
+        else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) controller_close(ev.gdevice.which); /*  here while we wait to connect) */
 }
 static void window_title(void)
 {
@@ -821,7 +877,8 @@ static SDL_FRect picture_rect(int pw, int ph)          /* where a pw x ph pictur
         int k = ow / pw < oh / ph ? ow / pw : oh / ph; if (k < 1) k = 1;
         r.w = (float)(pw * k); r.h = (float)(ph * k);
     } else {
-        want = video_aspect == 0 ? 4.0 / 3.0 : (double)pw / (double)ph;   /* 4:3 as on a TV, or square pixels */
+        want = video_aspect == 0 ? (pw > 320 ? 16.0 / 9.0 : 4.0 / 3.0) : (double)pw / (double)ph;   /* 4:3 as on a TV (16:9
+                                                           for the widescreen picture), or square pixels */
         sx = ow; sy = ow / want;
         if (sy > oh) { sy = oh; sx = oh * want; }
         r.w = (float)sx; r.h = (float)sy;
@@ -861,15 +918,16 @@ static void window_present(void)
             if (tex_g2) SDL_SetTextureScaleMode(tex_g2, SDL_SCALEMODE_NEAREST);
         }
         if (tex_g2) { SDL_FRect d = picture_rect(gw, gh); SDL_UpdateTexture(tex_g2, NULL, g2, gw * 4); SDL_RenderTexture(ren, tex_g2, NULL, &d); }
-    } else if (pack_scale > 0 && fb_hd) {               /* a graphics pack: its own resolution, same place */
+    } else if ((pack_scale > 0 && fb_hd) || (zoom_on && zout)) {   /* a graphics pack or ZOOM: its own resolution */
         static SDL_Texture *tex_hd; static int tw, th;
-        SDL_FRect d = picture_rect(W, 224);
-        if (!tex_hd || tw != hd_w || th != hd_h) {
+        const uint32_t *pic = zoom_on ? zout : fb_hd; int pw2 = zoom_on ? zo_w : hd_w, ph2 = zoom_on ? zo_h : hd_h;
+        SDL_FRect d = picture_rect(zoom_on ? zo_pw : W, 224);
+        if (!tex_hd || tw != pw2 || th != ph2) {
             if (tex_hd) SDL_DestroyTexture(tex_hd);
-            tex_hd = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, hd_w, hd_h); tw = hd_w; th = hd_h;
+            tex_hd = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, pw2, ph2); tw = pw2; th = ph2;
             if (tex_hd) SDL_SetTextureScaleMode(tex_hd, SDL_SCALEMODE_NEAREST);
         }
-        if (tex_hd) { SDL_UpdateTexture(tex_hd, NULL, fb_hd, hd_w * 4); SDL_RenderTexture(ren, tex_hd, NULL, &d); }
+        if (tex_hd) { SDL_UpdateTexture(tex_hd, NULL, pic, pw2 * 4); SDL_RenderTexture(ren, tex_hd, NULL, &d); }
     } else {
         SDL_FRect d = picture_rect(W, 224);
         SDL_UpdateTexture(tex, NULL, fb, sizeof fb[0]);
@@ -970,7 +1028,7 @@ static void arcade_colours_frame(void)
     const uint8_t *shades;
     if (!mods_enabled || !arcade_colours || !n_ac) return;
     rec = rd32(0xFFE75C);
-    if (mods_logo_kind() == 3) {                        /* GAUNTLET III: the Atari's colours */
+    if (mods_atari_colours()) {                         /* Deeper Dungeons: the Atari's colours */
         int hue = rd8(rec + 2) & 15;
         if (!(rd8(rec + 2) & 0x80)) return;
         for (j = 0; j < 3; j++) { a8[3 * j] = a8[3 * j + 1] = a8[3 * j + 2] = (uint8_t)(14 + 12 * j); }
@@ -999,15 +1057,16 @@ static void arcade_colours_frame(void)
    the PAUSE box: RESUME / EXIT TO MENU. The menu takes the buttons; the game sees none,
    except what a choice sends it:
      RESUME        Start for one frame -- the game's own unpause
-     EXIT TO MENU  A+B+C, then A+B+C+Start -- the game's own quit (0x1FC38: Start with A, B
+     EXIT TO MENU  (after ARE YOU SURE? -> YES) A+B+C, then A+B+C+Start -- the game's own quit (0x1FC38: Start with A, B
                    and C held ends the game, play_level 0xA1E, back to the title)
    It runs on the combined buttons of every player after the online exchange, so every copy
    steps it the same way. Quest mode's pause opens its map screen instead: not there. */
-static int pm_active, pm_cursor, pm_step, pm_choice; static uint8_t pm_prev;
+static int pm_active, pm_cursor, pm_step, pm_choice, pm_confirm, pm_yes; static uint8_t pm_prev;   /* pm_confirm: EXIT TO MENU asks
+                                            ARE YOU SURE? first (user 2026-11-30: too easy to quit by accident); pm_yes = YES lit */
 int in_pause_loop;                        /* 0x1FB80 is running (the flag alone is also set
                                             elsewhere, e.g. by Start in Record's name entry) */
 static void (*orig_pause_loop)(M68K *);
-static void pause_loop(M68K *c) { in_pause_loop++; orig_pause_loop(c); in_pause_loop--; }
+static void pause_loop(M68K *c) { in_pause_loop++; orig_pause_loop(c); in_pause_loop--; if (mods_take_camp_quit()) c->z = 1; }   /* Z = 1: quit */
 
 static int pause_menu_applies(void)
 {
@@ -1037,16 +1096,26 @@ static void pm_volume(int kind, int d)
     launch_save_volumes(launch_base, audio_vol_music, audio_vol_sfx, audio_vol_voice);
 }
 
+void host_volume_step(int kind, int d) { pm_volume(kind == 0 ? PM_MUSIC : kind == 1 ? PM_SFX : PM_VOICE, d); }
+
 static uint8_t pm_inject;                 /* menu press for the heroes' button bytes (P_ bits) */
 static void pause_menu_input(void)
 {
     uint8_t all = (uint8_t)(held[0] | held[1] | held[2] | held[3]), pressed, send = 0;
     int i;
     if (!pause_menu_applies()) { pm_active = 0; return; }
-    if (!pm_active) { pm_active = 1; pm_cursor = 0; pm_step = 0; pm_prev = all; }
+    if (!pm_active) { pm_active = 1; pm_cursor = 0; pm_step = 0; pm_confirm = 0; pm_prev = all; }
     pressed = (uint8_t)(all & ~pm_prev);
     pm_prev = all;
-    if (pm_step == 0) {
+    if (pm_step == 0 && pm_confirm) {                    /* ARE YOU SURE?  NO / YES (NO lit first) */
+        if (pressed & (P_LEFT | P_RIGHT | P_UP | P_DOWN)) pm_yes ^= 1;
+        if (pressed & P_B) pm_confirm = 0;
+        else if (pressed & (P_START | P_A | P_C)) {
+            pm_confirm = 0;
+            if (pm_yes) { pm_choice = 1; pm_step = 1; }
+        }
+    }
+    else if (pm_step == 0) {
         int n = pm_items();
         if (pressed & P_UP) pm_cursor = (pm_cursor + n - 1) % n;
         if (pressed & P_DOWN) pm_cursor = (pm_cursor + 1) % n;
@@ -1057,7 +1126,8 @@ static void pause_menu_input(void)
             }
             else if (pressed & (P_START | P_A | P_C)) {
                 if (kind == PM_COLOURS) arcade_colours ^= 1;                           /* colours: stay */
-                else { pm_choice = kind == PM_EXIT ? 1 : 0; pm_step = 1; }
+                else if (kind == PM_EXIT) { pm_confirm = 1; pm_yes = 0; }
+                else { pm_choice = 0; pm_step = 1; }
             }
         }
     }
@@ -1089,6 +1159,7 @@ static void pm_text(int x, int y, const char *s, uint32_t colour)
 }
 
 static void logo_edit(int kind);
+static void hub_labels(void);
 static void pause_menu_draw(void)
 {
     char item[6][32]; int n = pm_items(), h = 6 + 12 * n;
@@ -1102,6 +1173,16 @@ static void pause_menu_draw(void)
         else if (k == PM_COLOURS) snprintf(item[i], sizeof item[i], "%s", arcade_colours ? "COLOURS: ARCADE" : "COLOURS: MEGA DRIVE");
         else snprintf(item[i], sizeof item[i], i == pm_cursor ? "%-7s < %2d >" : "%-7s   %2d  ", lab, v);
     }
+    if (pm_confirm) {                                    /* ARE YOU SURE?  NO  YES */
+        h = 30; top = 112 - h / 2 + 30;
+        for (y = top; y < top + h; y++)
+            for (x = cx - 84; x < cx + 84; x++) fb[y][x] = (y == top || y == top + h - 1 || x == cx - 84 || x == cx + 83) ? 0xFFFFFF : 0;
+        pm_text(cx - 52, top + 5, "ARE YOU SURE?", 0xFFFFFF);
+        pm_text(cx - 36, top + 17, "NO", pm_yes ? 0xB0B0B0 : 0xFFE040);
+        pm_text(cx + 12, top + 17, "YES", pm_yes ? 0xFFE040 : 0xB0B0B0);
+        pm_text(pm_yes ? cx : cx - 48, top + 17, ">", 0xFFE040);
+        return;
+    }
     for (y = top; y < top + h; y++)
         for (x = cx - 84; x < cx + 84; x++) fb[y][x] = (y == top || y == top + h - 1 || x == cx - 84 || x == cx + 83) ? 0xFFFFFF : 0;
     for (i = 0; i < n; i++) {
@@ -1111,19 +1192,94 @@ static void pause_menu_draw(void)
     }
 }
 
+/* Quest CAMP "Options" page (g4mods.c camp_opt_*): the game draws the page; the volumes are this
+   computer's own settings, so their numbers are drawn here, over the game's picture (column 13). */
+static void camp_opt_draw(void)
+{
+    int p, i;
+    for (p = 0; p < 4; p++) {
+        if (!camp_opt_shown[p]) continue;
+        for (i = 0; i < 3; i++) {
+            char v[4]; int n = i == 0 ? audio_vol_music : i == 1 ? audio_vol_sfx : audio_vol_voice;
+            snprintf(v, sizeof v, "%2d", n);
+            pm_text(13 * 8, (5 * p + 6 + i) * 8, v, 0xFFFFFF);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ frame */
 static int shots[64], nshots; static const char *outdir = ".";
-static struct { int button, from, to, player; } presses[32]; static int npresses;
+static struct { int button, from, to, player; } presses[1024]; static int npresses;
 static long max_frames = 600;
 
 /* Graphics packs: the frame at the pack's resolution. A pixel from a background tile that the pack
    replaces (and that no menu or message was drawn over: fb == fb_base) takes the pack picture's
    pixel; everything else is the game's pixel, enlarged. With --dump-tiles each tile seen is saved. */
 static uint32_t slot_key[2048 * 4]; static long slot_key_frame[2048 * 4];
+static uint8_t slot_lab[2048][16];                      /* palette packs: shape-colour number -> the tile's colour number */
+/* Floors and walls: Gauntlet 4 copies them from the cartridge through a 16-entry recolouring table (0x1FF64, hooked
+   below), often merging colours (a wall's top becomes one flat colour: no shape to know it by). So each VRAM slot it
+   fills remembers its cartridge tile and table; a palette pack picture keyed by the CARTRIDGE tile (CRC32 of its 32
+   bytes + byte 0x5A) holds the cartridge's colour numbers, which go through that table, then the palette. */
+static uint32_t fsrc[2048]; static uint8_t ftab[2048][16];
+static uint8_t slot_shade[2048][16];                     /* per colour number: brightness x 128 (128 = as is), see tile_key */
+static uint8_t slot_shaded[2048];
+static uint8_t slot_flip[2048];                          /* palette packs: the picture is of the tile mirrored (1) / upside
+                                                           down (2) -- packs need not hold the mirrored shapes too */                        /* slot_shade applies (a wall tile from the cartridge) */
 static uint32_t tile_key(uint16_t ent)               /* a tile's fingerprint, at most once a frame */
 {
     int slot = ent & 0x7FF, pal = (ent >> 13) & 3, k = slot * 4 + pal;
-    if (slot_key_frame[k] != frame_no + 1) { slot_key[k] = pack_key(&vdp.vram[slot * 32], pal); slot_key_frame[k] = frame_no + 1; }
+    if (slot_key_frame[k] != frame_no + 1) {
+        slot_shaded[slot] = 0; slot_flip[slot] = 0;
+        if (pack_palette && !pack_dumping && fsrc[slot]) {   /* a floor / wall tile from the cartridge, still as copied */
+            int i, ok = 1; const uint8_t *src = g4_mem + fsrc[slot];
+            for (i = 0; i < 32 && ok; i++) ok = vdp.vram[slot * 32 + i] == (uint8_t)(ftab[slot][src[i] >> 4] << 4 | ftab[slot][src[i] & 15]);
+            if (ok) {
+                uint32_t sk = pack_key(src, 0x5A);
+                if (pack_get(PACK_TILE, sk, 8, 8)) {
+                    int v, w;
+                    memcpy(slot_lab[slot], ftab[slot], 16);
+                    /* walls (cartridge tiles 432 on from 0x4AD56): where the level's table merges several of the
+                       arcade's shades into one colour, spread them from light to dark around that colour, so the HD
+                       stone texture shows (user 2026-11-30: "bring texture back") */
+                    slot_shaded[slot] = fsrc[slot] >= 0x4AD56 + 432 * 32 && fsrc[slot] < 0x4AD56 + 672 * 32;
+                    for (v = 0; v < 16; v++) {
+                        int n = 0, r = 0;
+                        for (w = 1; w < 16; w++) if (ftab[slot][w] == ftab[slot][v]) { if (w < v) r++; n++; }
+                        /* lightest x1.25 .. darkest x0.75 across the merged group; lower numbers lighter (Gauntlet 4's
+                           own tables: on level 1 the lowest source numbers make the light top, higher ones the edges) */
+                        slot_shade[slot][v] = (uint8_t)(v && n > 1 ? 160 - 64 * r / (n - 1) : 128);
+                    }
+                    slot_key[k] = sk; slot_key_frame[k] = frame_no + 1;
+                    return sk;
+                }
+            } else fsrc[slot] = 0;                         /* the slot now holds something else */
+        }
+        if (pack_palette && !pack_dumping) {           /* palette packs: by SHAPE (colours renumbered by first appearance) */
+            uint8_t sh[32], m[16], n; int i, b, f;
+            for (f = 0; f < 4; f++) {                    /* as is; else its mirrored / upside-down shapes */
+                n = 0; memset(m, 0xFF, sizeof m);
+                for (i = 0; i < 64; i++) {
+                    int y = i >> 3, x = i & 7, j = ((f & 2) ? 7 - y : y) * 8 + ((f & 1) ? 7 - x : x);
+                    b = (vdp.vram[slot * 32 + j / 2] >> (j & 1 ? 0 : 4)) & 15;
+                    if (m[b] == 0xFF) { m[b] = n; slot_lab[slot][n] = (uint8_t)b; n++; }
+                    if (i & 1) sh[i / 2] |= m[b]; else sh[i / 2] = (uint8_t)(m[b] << 4);
+                }
+                slot_key[k] = pack_key(sh, 0); slot_flip[slot] = (uint8_t)f;
+                if (pack_has(slot_key[k])) break;
+            }
+            if (f == 4) {                                /* none: back to the shape as is (not in the pack) */
+                n = 0; memset(m, 0xFF, sizeof m);
+                for (i = 0; i < 64; i++) {
+                    b = (vdp.vram[slot * 32 + i / 2] >> (i & 1 ? 0 : 4)) & 15;
+                    if (m[b] == 0xFF) { m[b] = n; slot_lab[slot][n] = (uint8_t)b; n++; }
+                    if (i & 1) sh[i / 2] |= m[b]; else sh[i / 2] = (uint8_t)(m[b] << 4);
+                }
+                slot_key[k] = pack_key(sh, 0); slot_flip[slot] = 0;
+            }
+        } else slot_key[k] = pack_key(&vdp.vram[slot * 32], pal);
+        slot_key_frame[k] = frame_no + 1;
+    }
     return slot_key[k];
 }
 /* Colours of replaced pictures follow the game's palette: per CRAM entry a "normal" colour (ref) is
@@ -1201,6 +1357,96 @@ static int hero_pack_recolour(int slot, uint32_t p, uint32_t *out)
     *out = (uint32_t)((hue[slot][0] * v / 7) << 16 | (hue[slot][1] * v / 7) << 8 | (hue[slot][2] * v / 7));
     return 1;
 }
+/* a "palette" pack pixel (pack.txt colours = palette): the shape-colour number -> the tile's own colour number in
+   its palette line, now, with the picture's shade; colour 0 = what is behind ("under"); B 255 = a shadow over it */
+static uint32_t pal_px(const uint8_t *p, uint16_t ent, uint32_t under, int y)
+{
+    int lab = (p[0] + 8) / 17, s = p[1], ch, idx; uint32_t c, out = 0;
+    idx = p[2] >= 128 ? 0 : slot_lab[ent & 0x7FF][lab & 15];
+    if (p[2] < 128 && slot_shaded[ent & 0x7FF]) s = s * slot_shade[ent & 0x7FF][lab & 15] / 128;   /* merged wall shades */
+    if (!idx) { c = under; if (p[2] < 128) return c; }
+    else c = line_rgb[y][((ent >> 13) & 3) * 16 + idx];   /* the colours this line was drawn with */
+    if (s == 128) return c;
+    for (ch = 16; ch >= 0; ch -= 8) {
+        int v = (int)((c >> ch) & 255) * s / 128;
+        if (s > 128) v += (s - 128) / 3;               /* lighter: a little towards white too (keeps reds from clipping flat) */
+        out |= (uint32_t)(v > 255 ? 255 : v) << ch;
+    }
+    return out;
+}
+/* the sprite BEHIND the front one at this pixel (the game's pixel came from it): its pack picture's pixel, else the
+   background "c" when that picture is see-through there, else (no picture) the game's pixel */
+static uint32_t behind_px(int y, int x, int sx, int sy, int s, uint32_t c, uint32_t game)
+{
+    uint16_t ent = swin_ent[y][x]; const uint8_t *img = pack_get(PACK_SPRITE, tile_key(ent), 8, 8), *p;
+    int ix, iy;
+    if (!img) return game;
+    ix = (swin_lxy[y][x] & 7) * s + sx; iy = (swin_lxy[y][x] >> 3) * s + sy;
+    if (((ent >> 11) ^ slot_flip[ent & 0x7FF]) & 1) ix = 8 * s - 1 - ix;
+    if (((ent >> 11) ^ slot_flip[ent & 0x7FF]) & 2) iy = 8 * s - 1 - iy;
+    p = img + 4 * (iy * 8 * s + ix);
+    if (p[3] < 128) return c;
+    return pack_palette ? pal_px(p, ent, c, y) : pal_follow((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], pix_entry(ent, swin_lxy[y][x] & 7, swin_lxy[y][x] >> 3));
+}
+/* a screen rectangle (w x h from the top-left, as just rendered) at the pack's scale into dst (dw pixels a row) at
+   (ox, oy); in_pass: a ZOOM pass (nothing is drawn on top of it) */
+static void pack_compose(uint32_t *dst, int dw, int ox, int oy, int w, int h, int in_pass)
+{
+    int s = pack_scale > 0 ? pack_scale : 1, x, y, sx, sy;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        const uint8_t *timg = NULL, *pimg = NULL, *simg = NULL; uint16_t tent = 0, sent = 0;
+        int pw = 8, ph = 8, psc = 256, tidx = 0, sidx = 0, hslot = -1, tint = 0, won = spr_won[y][x];
+        uint32_t game = fb[y][x]; int over = !in_pass && game != fb_base[y][x];
+        if (!over) {                  /* nothing (menu, message) drawn on top of it */
+            if (pinfo_has[y][x] == PI_PLANE) {
+                tent = pinfo_ent[y][x]; timg = pack_get(PACK_TILE, tile_key(tent), 8, 8);
+                if (timg) tidx = pix_entry(tent, pinfo_lx[y][x], pinfo_ly[y][x]);
+            }
+            if (pic_id1[y][x] && mods_pic_size(pic_id1[y][x] - 1, &pw, &ph)) { pimg = pack_pic_anim(pic_id1[y][x] - 1u, pw, ph, frame_no); psc = pic_sc8[y][x] * 2; }
+            if (scov_has[y][x]) {
+                sent = scov_ent[y][x]; simg = pack_get(PACK_SPRITE, tile_key(sent), 8, 8);
+                if (simg) {
+                    int t = sent & 0x7FF;
+                    sidx = pix_entry(sent, scov_lxy[y][x] & 7, scov_lxy[y][x] >> 3);
+                    if (!(sent & 0x6000) && t < 52) hslot = t < 36 ? t / 9 : (t - 36) / 4;
+                    else tint = n_tint && in_tint(x + zdx, y + zdy);
+                }
+            }
+        }
+        for (sy = 0; sy < s; sy++) for (sx = 0; sx < s; sx++) {
+            uint32_t c, bg; const uint8_t *p;
+            if (over) { dst[(oy + y * s + sy) * (size_t)dw + ox + x * s + sx] = game; continue; }
+            bg = fb_plane[y][x];
+            if (timg) {                                /* the background tile */
+                int ix = pinfo_lx[y][x] * s + sx, iy = pinfo_ly[y][x] * s + sy;
+                if (((tent >> 11) ^ slot_flip[tent & 0x7FF]) & 1) ix = 8 * s - 1 - ix;
+                if (((tent >> 11) ^ slot_flip[tent & 0x7FF]) & 2) iy = 8 * s - 1 - iy;
+                p = timg + 4 * (iy * 8 * s + ix);
+                if (p[3] >= 128) bg = pack_palette ? pal_px(p, tent, bg, y) : pal_follow((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], tidx);
+            }
+            c = bg;
+            if (pimg) {                                /* a Gauntlet II picture or shape: all of its box */
+                p = pimg + 4 * ((pic_ly[y][x] * s + sy) * pw * s + pic_lx[y][x] * s + sx);
+                if (p[3] >= 128) c = psc >= 255 ? ((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2])
+                                                : ((uint32_t)(p[0] * psc >> 8) << 16 | (uint32_t)(p[1] * psc >> 8) << 8 | (uint32_t)(p[2] * psc >> 8));
+            } else if (ovl_px[y][x]) c = ovl_px[y][x] & 0xFFFFFF;   /* the port's own drawing */
+            if (simg) {                                /* a replaced sprite: all of its square */
+                int ix = (scov_lxy[y][x] & 7) * s + sx, iy = (scov_lxy[y][x] >> 3) * s + sy;
+                if (((sent >> 11) ^ slot_flip[sent & 0x7FF]) & 1) ix = 8 * s - 1 - ix;
+                if (((sent >> 11) ^ slot_flip[sent & 0x7FF]) & 2) iy = 8 * s - 1 - iy;
+                p = simg + 4 * (iy * 8 * s + ix);
+                if (p[3] >= 128) {
+                    uint32_t rc;
+                    c = pack_palette ? pal_px(p, sent, c, y) : pal_follow((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], sidx);
+                    if (hslot >= 0 && hero_pack_recolour(hslot, c, &rc)) c = rc;
+                    if (tint) c = maroon(c);
+                } else if (won && sidx >= 64) c = behind_px(y, x, sx, sy, s, c, game);   /* see-through here and in the front sprite: a sprite behind it */
+            } else if (won) c = behind_px(y, x, sx, sy, s, c, game);   /* the game's own sprite pixel (or, behind a sprite the
+                                                           pack leaves alone, the replaced sprite it came from) */
+            dst[(oy + y * s + sy) * (size_t)dw + ox + x * s + sx] = c;
+        }
+    }
+}
 static void pack_frame(void)
 {
     int W = screen_w(), s = pack_scale > 0 ? pack_scale : 1, x, y, sx, sy, i;
@@ -1227,58 +1473,82 @@ static void pack_frame(void)
     if (pack_scale <= 0) return;
     pal_track();
     if (!fb_hd || hd_w != W * s) { free(fb_hd); hd_w = W * s; hd_h = 224 * s; fb_hd = (uint32_t *)malloc(sizeof *fb_hd * (size_t)(hd_w * hd_h)); }
-    for (y = 0; y < 224; y++) for (x = 0; x < W; x++) {
-        const uint8_t *timg = NULL, *pimg = NULL, *simg = NULL; uint16_t tent = 0, sent = 0;
-        int pw = 8, ph = 8, psc = 256, tidx = 0, sidx = 0, hslot = -1, tint = 0, won = spr_won[y][x];
-        uint32_t game = fb[y][x];
-        if (game == fb_base[y][x]) {                  /* nothing (menu, message) drawn on top of it */
-            if (pinfo_has[y][x] == PI_PLANE) {
-                tent = pinfo_ent[y][x]; timg = pack_get(PACK_TILE, tile_key(tent), 8, 8);
-                if (timg) tidx = pix_entry(tent, pinfo_lx[y][x], pinfo_ly[y][x]);
-            }
-            if (pic_id1[y][x] && mods_pic_size(pic_id1[y][x] - 1, &pw, &ph)) { pimg = pack_pic_anim(pic_id1[y][x] - 1u, pw, ph, frame_no); psc = pic_sc8[y][x] * 2; }
-            if (scov_has[y][x]) {
-                sent = scov_ent[y][x]; simg = pack_get(PACK_SPRITE, tile_key(sent), 8, 8);
-                if (simg) {
-                    int t = sent & 0x7FF;
-                    sidx = pix_entry(sent, scov_lxy[y][x] & 7, scov_lxy[y][x] >> 3);
-                    if (!(sent & 0x6000) && t < 52) hslot = t < 36 ? t / 9 : (t - 36) / 4;
-                    else tint = n_tint && in_tint(x, y);
-                }
-            }
+    pack_compose(fb_hd, hd_w, 0, 0, W, 224, 0);
+    if (getenv("G4PACKLOG") && frame_no % 50 == 0) {   /* test aid: how many shown pixels the pack replaces */
+        int pl = 0, hit = 0, sp = 0, shit = 0;
+        for (y = 0; y < 224; y++) for (x = 0; x < W; x++) {
+            if (pinfo_has[y][x] == PI_PLANE) { pl++; if (pack_get(PACK_TILE, tile_key(pinfo_ent[y][x]), 8, 8)) hit++; }
+            if (scov_has[y][x]) { sp++; if (pack_get(PACK_SPRITE, tile_key(scov_ent[y][x]), 8, 8)) shit++; }
         }
-        for (sy = 0; sy < s; sy++) for (sx = 0; sx < s; sx++) {
-            uint32_t c, bg; const uint8_t *p;
-            if (game != fb_base[y][x]) { fb_hd[(y * s + sy) * hd_w + x * s + sx] = game; continue; }
-            bg = fb_plane[y][x];
-            if (timg) {                                /* the background tile */
-                int ix = pinfo_lx[y][x] * s + sx, iy = pinfo_ly[y][x] * s + sy;
-                if (tent & 0x0800) ix = 8 * s - 1 - ix;
-                if (tent & 0x1000) iy = 8 * s - 1 - iy;
-                p = timg + 4 * (iy * 8 * s + ix);
-                if (p[3] >= 128) bg = pal_follow((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], tidx);
+        fprintf(stderr, "packlog f%ld plane %d replaced %d, sprite %d replaced %d\n", frame_no, pl, hit, sp, shit);
+    }
+}
+static uint32_t *zview; static int zv_w, zv_h;          /* the wider view of the play area (zoom_frame) */
+static int zoom_frame(void)                              /* 1 = fb_hd holds the zoomed frame */
+{
+    static uint32_t keep[224][320];
+    int f = mods_zoom_now(), pw, pwv, vw, vh, ox, oy, y, x, s = 3, W = screen_w(), pk = pack_scale > 0 && fb_hd, ow;
+    static uint32_t *zhd; static size_t zhd_n;           /* with a graphics pack: the wider view at the pack's scale */
+    if (f <= 1000 || W != 320) return 0;
+    if (pk) s = pack_scale;
+    pw = (vdp.reg[17] & 0x80) ? (vdp.reg[17] & 0x1F) * 8 : 320;    /* the play area: left of the panel (in play reg 17 =
+                                                           0x9B: 27 cells = 216 pixels) */
+    if (pw <= 0 || pw > 320) pw = 216;
+    pwv = mods_zoom_wide() ? pw + 78 : pw;             /* widescreen: a 16:9 picture (398 x 224: play area 294 + panel) */
+    vw = pwv * f / 1000; vh = 224 * f / 1000;
+    if (vw > 512) vw = 512;
+    if (vh > 512) vh = 512;
+    if (!zview || zv_w != vw || zv_h != vh) { free(zview); zv_w = vw; zv_h = vh; zview = (uint32_t *)malloc(sizeof *zview * (size_t)(vw * vh)); if (!zview) return 0; }
+    {   uint16_t rec[256 * 4]; int m = mods_zoom_records(rec, 256), i, j;   /* every active object's sprite record */
+        uint32_t sat = (uint32_t)(vdp.reg[5] & 0x7E) << 9;
+        n_zextra = 0;
+        for (i = 0; i < m; i++) {
+            int found = 0;
+            for (j = 0; j < 80 && !found; j++) {
+                const uint8_t *e = vdp.vram + sat + (uint32_t)j * 8;
+                if ((uint16_t)(e[4] << 8 | e[5]) == rec[4 * i + 2] && ((e[6] << 8 | e[7]) & 0x1FF) == (rec[4 * i + 3] & 0x1FF)
+                    && ((e[0] << 8 | e[1]) & 0x3FF) == (rec[4 * i] & 0x3FF)) found = 1;
             }
-            c = bg;
-            if (pimg) {                                /* a Gauntlet II picture or shape: all of its box */
-                p = pimg + 4 * ((pic_ly[y][x] * s + sy) * pw * s + pic_lx[y][x] * s + sx);
-                if (p[3] >= 128) c = psc >= 255 ? ((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2])
-                                                : ((uint32_t)(p[0] * psc >> 8) << 16 | (uint32_t)(p[1] * psc >> 8) << 8 | (uint32_t)(p[2] * psc >> 8));
-            } else if (ovl_px[y][x]) c = ovl_px[y][x] & 0xFFFFFF;   /* the port's own drawing */
-            if (simg) {                                /* a replaced sprite: all of its square */
-                int ix = (scov_lxy[y][x] & 7) * s + sx, iy = (scov_lxy[y][x] >> 3) * s + sy;
-                if (sent & 0x0800) ix = 8 * s - 1 - ix;
-                if (sent & 0x1000) iy = 8 * s - 1 - iy;
-                p = simg + 4 * (iy * 8 * s + ix);
-                if (p[3] >= 128) {
-                    uint32_t rc;
-                    c = pal_follow((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], sidx);
-                    if (hslot >= 0 && hero_pack_recolour(hslot, c, &rc)) c = rc;
-                    if (tint) c = maroon(c);
-                }
-            } else if (won) c = game;                  /* the game's own sprite pixel */
-            fb_hd[(y * s + sy) * hd_w + x * s + sx] = c;
+            if (found) continue;
+            {   uint8_t *z = zextra[n_zextra++];
+                z[0] = (uint8_t)(rec[4 * i] >> 8); z[1] = (uint8_t)rec[4 * i]; z[2] = (uint8_t)(rec[4 * i + 1] >> 8); z[3] = 0;
+                z[4] = (uint8_t)(rec[4 * i + 2] >> 8); z[5] = (uint8_t)rec[4 * i + 2]; z[6] = (uint8_t)(rec[4 * i + 3] >> 8); z[7] = (uint8_t)rec[4 * i + 3]; }
         }
     }
+    if (pk && zhd_n < (size_t)vw * s * vh * s) { free(zhd); zhd_n = (size_t)vw * s * vh * s; if (!(zhd = (uint32_t *)malloc(sizeof *zhd * zhd_n))) { zhd_n = 0; return 0; } }
+    memcpy(keep, fb, sizeof fb);
+    zoom_pass = 1;
+    for (oy = 0; oy < vh; oy += 224) for (ox = 0; ox < vw; ox += 320) {
+        int pwid = vw - ox < 320 ? vw - ox : 320, phei = vh - oy < 224 ? vh - oy : 224;
+        zdx = pw / 2 - vw / 2 + ox; zdy = 112 - vh / 2 + oy;
+        for (y = 0; y < phei; y++) {
+            render_line(y);
+            for (x = 0; x < pwid; x++) zview[(oy + y) * vw + ox + x] = fb[y][x];
+        }
+        if (pk) pack_compose(zhd, vw * s, ox * s, oy * s, pwid, phei, 1);   /* the pack's pictures, this pass */
+    }
+    zoom_pass = 0; zdx = zdy = 0;
+    memcpy(fb, keep, sizeof fb);
+    ow = pwv + (W - pw);                                 /* the picture: the (wider) play area, then the panel */
+    if (!zout || zo_w != ow * s || zo_h != 224 * s) { free(zout); zo_w = ow * s; zo_h = 224 * s; zout = (uint32_t *)malloc(sizeof *zout * (size_t)(zo_w * zo_h)); if (!zout) return 0; }
+    zo_pw = ow;
+    for (y = 0; y < zo_h; y++) for (x = 0; x < zo_w; x++) {
+        int gx = x / s, fy = y / s; uint32_t c;
+        if (gx < pwv) {                                  /* the play area: the view, or what is drawn over it (centred) */
+            int fx = gx - (pwv - pw) / 2;
+            if (fx >= 0 && fx < pw && (fb[fy][fx] != fb_base[fy][fx] || win_opq[fy][fx]))
+                c = pk ? fb_hd[(size_t)y * hd_w + fx * s + x % s] : fb[fy][fx];
+            else {
+                int zx = (int)((long)x * vw / pwv), zy = (int)((long)y * vh / 224);   /* (in the view at scale s) */
+                c = pk ? zhd[(size_t)zy * vw * s + zx] : zview[(zy / s) * vw + zx / s];
+            }
+        } else {                                         /* the panel */
+            int px = pw + (gx - pwv);
+            c = pk ? fb_hd[(size_t)y * hd_w + px * s + x % s] : fb[fy][px];
+        }
+        zout[(size_t)y * zo_w + x] = c;
+    }
+    return 1;
 }
 static void save_frame(void)
 {
@@ -1292,7 +1562,12 @@ static void save_frame(void)
         for (y = 0; y < gw * gh; y++) { fputc(g2[y] >> 16, f); fputc((g2[y] >> 8) & 255, f); fputc(g2[y] & 255, f); }
         fclose(f); return;
     }
-    if (pack_scale > 0 && fb_hd) {                     /* a graphics pack: the picture at its resolution */
+    if (zoom_on && zout) {                              /* ZOOM: its picture */
+        fprintf(f, "P6\n%d %d\n255\n", zo_w, zo_h);
+        for (y = 0; y < zo_w * zo_h; y++) { uint32_t p = zout[y]; fputc(p >> 16, f); fputc((p >> 8) & 255, f); fputc(p & 255, f); }
+        fclose(f); return;
+    }
+    if (pack_scale > 0 && fb_hd) {                      /* a graphics pack: the picture at its resolution */
         fprintf(f, "P6\n%d %d\n255\n", hd_w, hd_h);
         for (y = 0; y < hd_w * hd_h; y++) { uint32_t p = fb_hd[y]; fputc(p >> 16, f); fputc((p >> 8) & 255, f); fputc(p & 255, f); }
         fclose(f); return;
@@ -1439,15 +1714,23 @@ static void run_frame(void)
         }
     }
     vdp.line = 224;
+    {   static int luma_on = -1;                         /* test aid: G4LUMALOG=1 -- each frame's mean brightness (0-255)
+                                                            of the play area, for finding flashing (seizure safety) */
+        if (luma_on < 0) luma_on = getenv("G4LUMALOG") != NULL;
+        if (luma_on) { long sum = 0; int yy, xx;
+            for (yy = 0; yy < 224; yy += 2) for (xx = 0; xx < 216; xx += 3) { uint32_t c = fb[yy][xx]; sum += ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10; }
+            fprintf(stderr, "luma f%ld %ld\n", frame_no, sum / (112 * 72)); } }
     if (vdp.reg[1] & 0x20) interrupt(6, g4_lookup(rd32(0x78)));
     mods_after_vblank(frame_no);                         /* pads read, game logic not yet run */
+    hub_labels();
     audio_to(262);                                       /* the VBlank lines */
     audio_done = 0;
     audio_out();
     if (extract_music_active && extract_frame(frame_no)) exit(0);
-    if (pack_info_on) memcpy(fb_base, fb, sizeof fb);   /* (graphics packs: before anything is drawn on top) */
+    if (pack_info_on || mods_zoom_now() > 1000) memcpy(fb_base, fb, sizeof fb);   /* (graphics packs, zoom: before anything is drawn on top) */
     logo_edit(mods_logo_kind());
     pause_menu_draw();
+    camp_opt_draw();
     {   const char *ll[10]; int n = mods_lobby_lines(ll, 10), k, x, y;   /* the in-game lobby (ONLINE) */
         if (n) {
             for (y = 40; y < 52 + 12 * n; y++) for (x = 10; x < 210; x++) fb[y][x] = (y == 40 || y == 51 + 12 * n || x == 10 || x == 209) ? 0xFFFFFF : 0;
@@ -1463,6 +1746,7 @@ static void run_frame(void)
         }
     }
     if (pack_info_on) pack_frame();                    /* graphics pack picture / tile dump */
+    zoom_on = zoom_frame();                             /* ZOOM: the wider view of the play area */
     for (k = 0; k < nshots; k++) if (shots[k] == frame_no) {
         save_frame();
         if (getenv("G4RAMDUMP")) {                       /* debug: 68000 RAM next to the picture */
@@ -1549,6 +1833,64 @@ erase:
     }
 }
 
+/* GAUNTLET III's Quest Hub (user, 2026-11-27): Gauntlet 4's hub (quest level 0x8E, $FFE842 = 1) with the
+   towers renamed as the NES quest's Labyrinths -- clockwise from the upper right FOREST, DUNGEON, WATER,
+   COURT (user swapped WATER and DUNGEON, so WATER is in G4's Water tower's place), and the VAULT in the castle's place; the MAGICAL ROOM (the way in and out) stays. The hub is
+   plane A at 0xE000 (64 x 64 tiles = the whole map, drawn once). Each name sits in a black box 6 tiles
+   wide on one row: FIRE, WIND and CASTLE are the game's font (tile 0x600 + char - 0x1F, palette 2;
+   0x1CCFA list 0x24FCE), EARTH and WATER are tiles 0x501.. / 0x500.. (every second one) from the level's
+   tile set. Names of up to 6 letters are written in the font (5 letters with a space after, like the
+   game's own "WATER "); DUNGEON (7) is drawn into the old EARTH tiles with the letters packed closer
+   (their own pixels, from the font tiles). Only VRAM changes: the game itself (and an
+   online game) is unaffected. Rewritten every frame while the hub is on screen. */
+static void hub_labels(void)
+{
+    static const struct { int x, y; const char *name; } L[5] = {
+        {0x36, 0x16, "FOREST"}, {0x36, 0x38, "DUNGEON"}, {6, 0x38, "WATER"}, {6, 0x16, "COURT"}, {0x1E, 6, "VAULT"} };
+    int k, i, own = 0;
+    if (!mods_quest_nes() || rd16(0xFFE842) != 1 || ((vdp.reg[2] & 0x38) << 10) != 0xE000) return;
+#define NT(x, y) (0xE000 + ((y) * 64 + (x)) * 2)
+#define GETNT(x, y) (uint16_t)((vdp.vram[NT(x, y)] << 8) | vdp.vram[NT(x, y) + 1])
+    /* the hub's own frame round the boxes: the floor edge left and right of the four side boxes */
+    if (GETNT(0x35, 0x16) != 0x6035 || GETNT(0x3C, 0x16) != 0x6034 || GETNT(5, 0x38) != 0x6035 || GETNT(0x0C, 0x38) != 0x6034) return;
+    for (k = 0; k < 5; k++) {
+        const char *n = L[k].name; int len = (int)strlen(n);
+        uint16_t e[6];
+        if (len <= 6) for (i = 0; i < 6; i++) {
+            int c = i - (6 - len) / 2;                   /* centred; an odd space goes after */
+            e[i] = (uint16_t)(0x4600 + (c >= 0 && c < len ? n[c] : ' ') - 0x1F);
+        } else {                                         /* our own 6 tiles: 0x501.. (step 2) */
+            uint8_t px[8][48]; int w[8], x0[8], c, x, y, total = 0, gap, pos;
+            uint16_t t0 = (uint16_t)(0x501 - own++);
+            memset(px, 0, sizeof px);
+            for (c = 0; c < len; c++) {                  /* each letter's used columns */
+                uint32_t a = (uint32_t)(0x600 + n[c] - 0x1F) * 32; int lo = 8, hi = -1;
+                for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) if ((vdp.vram[a + y * 4 + x / 2] >> ((x & 1) ? 0 : 4)) & 15) { if (x < lo) lo = x; if (x > hi) hi = x; }
+                if (hi < lo) lo = 0, hi = 3;
+                x0[c] = lo; w[c] = hi - lo + 1; total += w[c];
+            }
+            gap = (total + (len - 1) * 2 <= 46) ? 2 : (total + (len - 1) <= 48) ? 1 : 0;
+            pos = (48 - total - (len - 1) * gap) / 2;
+            for (c = 0; c < len; c++) {
+                uint32_t a = (uint32_t)(0x600 + n[c] - 0x1F) * 32;
+                for (y = 0; y < 8; y++) for (x = 0; x < w[c]; x++) {
+                    int sx = x0[c] + x, X = pos + x;
+                    if (X >= 0 && X < 48) px[y][X] = (uint8_t)((vdp.vram[a + y * 4 + sx / 2] >> ((sx & 1) ? 0 : 4)) & 15);
+                }
+                pos += w[c] + gap;
+            }
+            for (i = 0; i < 6; i++) {                    /* back into tiles: 4 bits a pixel, high nibble first */
+                uint32_t a = (uint32_t)(t0 + 2 * i) * 32;
+                for (y = 0; y < 8; y++) for (x = 0; x < 8; x += 2) vdp.vram[a + y * 4 + x / 2] = (uint8_t)((px[y][i * 8 + x] << 4) | px[y][i * 8 + x + 1]);
+                e[i] = (uint16_t)(0x4000 + t0 + 2 * i);
+            }
+        }
+        for (i = 0; i < 6; i++) { vdp.vram[NT(L[k].x + i, L[k].y)] = (uint8_t)(e[i] >> 8); vdp.vram[NT(L[k].x + i, L[k].y) + 1] = (uint8_t)e[i]; }
+    }
+#undef NT
+#undef GETNT
+}
+
 /* The pause loop 0x1FB80 reads each active hero's button byte (+$22 of the records listed at
    $FF0B50, count-1 at $FF0B60; active low, S A C B R L D U). The menu's press is written there after
    the VBlank has read the pads, so it reaches whichever hero each controller plays (the record is
@@ -1568,11 +1910,70 @@ static void host_wait_vblank(M68K *c)
     }
 }
 extern void (*g4_host_override)(uint32_t addr, void (**fn)(M68K *));
-static uint32_t dbg_last_call;
+void host_plane_a_swap(int lo, int hi, uint16_t entry)    /* plane A entries showing tiles lo..hi -> entry (g4mods: credits) */
+{
+    uint32_t base = (uint32_t)(vdp.reg[2] & 0x38) << 10, i;
+    for (i = 0; i < 64 * 64; i++) {
+        uint32_t a = (base + 2 * i) & 0xFFFE; int t = ((vdp.vram[a] << 8) | vdp.vram[a + 1]) & 0x7FF;
+        if (t >= lo && t <= hi) { vdp.vram[a] = (uint8_t)(entry >> 8); vdp.vram[a + 1] = (uint8_t)entry; }
+    }
+}
+uint16_t host_cram(int i) { return vdp.cram[i & 63]; }   /* a palette entry (g4mods: floors follow the fades) */
+uint16_t host_plane_b_entry(int tx, int ty)            /* plane B's name-table entry at tile (tx, ty) (g4mods: floors) */
+{
+    int psw = (vdp.reg[16] & 3) == 3 ? 128 : (vdp.reg[16] & 3) == 1 ? 64 : 32;
+    int psh = ((vdp.reg[16] >> 4) & 3) == 3 ? 128 : ((vdp.reg[16] >> 4) & 3) == 1 ? 64 : 32;
+    uint32_t bb = (uint32_t)(vdp.reg[4] & 7) << 13, a = bb + (uint32_t)(((ty & (psh - 1)) * psw) + (tx & (psw - 1))) * 2;
+    return (uint16_t)(vdp.vram[a & 0xFFFF] << 8 | vdp.vram[(a + 1) & 0xFFFF]);
+}
+static uint32_t dbg_last_call, dbg_calls[8]; static int dbg_ncall;
+uint32_t vtrace_ret;                                    /* G4VTRACE: who called the VRAM-address routine 0x205CE */
+static void (*orig_vaddr)(M68K *);
+static void (*orig_ftile)(M68K *), (*orig_ptile)(M68K *);
+static void ptile_hook(M68K *c)                        /* the plain tile copier 0x1FF12(first, VRAM tile, source, count):
+                                                           remember each slot's source too (table = as is) */
+{
+    uint32_t sp = c->a[7] & 0xFFFFFF, i, k;
+    #define W16(a) ((uint32_t)g4_mem[(a)] << 8 | g4_mem[(a) + 1])
+    uint32_t first = W16(sp + 4), vt = W16(sp + 6) & 0x7FF, src = W16(sp + 8) << 16 | W16(sp + 10), n = W16(sp + 12);
+    for (i = 0; i < n && i < 2048; i++) {
+        uint32_t slot = (vt + i) & 0x7FF, a = (src + (first + i) * 32) & 0xFFFFFF;
+        fsrc[slot] = a < 0x400000 ? a : 0;
+        for (k = 0; k < 16; k++) ftab[slot][k] = (uint8_t)k;
+    }
+    if (getenv("G4VTRACE")) fprintf(stderr, "ptile first %u vram tile %03X src %06X count %u\n", first, vt, src, n);
+    #undef W16
+    orig_ptile(c);
+}
+static void ftile_hook(M68K *c)                        /* the recolouring tile copier 0x1FF64(first tile, VRAM tile, source,
+                                                           count, table): remember each slot's source + table (above) */
+{
+    uint32_t sp = c->a[7] & 0xFFFFFF, i, k;
+    #define W16(a) ((uint32_t)g4_mem[(a)] << 8 | g4_mem[(a) + 1])
+    uint32_t first = W16(sp + 4), vt = W16(sp + 6) & 0x7FF, src = W16(sp + 8) << 16 | W16(sp + 10), n = W16(sp + 12),
+             tab = W16(sp + 14) << 16 | W16(sp + 16);
+    for (i = 0; i < n && i < 2048; i++) {
+        uint32_t slot = (vt + i) & 0x7FF, a = (src + (first + i) * 32) & 0xFFFFFF;
+        fsrc[slot] = a < 0x400000 ? a : 0;                /* cartridge sources only */
+        for (k = 0; k < 16; k++) ftab[slot][k] = (uint8_t)(W16(tab + 2 * k) & 15);
+    }
+    if (getenv("G4VTRACE")) {                            /* test aid: its arguments */
+        fprintf(stderr, "ftile first %u vram tile %03X src %06X count %u table %06X:", first, vt, src, n, tab);
+        for (i = 0; i < 16; i++) fprintf(stderr, " %X", ftab[vt][i]);
+        fprintf(stderr, "\n");
+    }
+    #undef W16
+    orig_ftile(c);
+}
+static void vaddr_trace(M68K *c) { uint32_t a = c->a[7] & 0xFFFFFF; vtrace_ret = (uint32_t)g4_mem[a] << 24 | g4_mem[a + 1] << 16 | g4_mem[a + 2] << 8 | g4_mem[a + 3]; orig_vaddr(c); }
 uint32_t dbg_last_call_x(void) { return dbg_last_call; }
+uint32_t dbg_call_back(int k) { return dbg_calls[(dbg_ncall - 1 - k) & 7]; }   /* k-th call before the last (debug) */
 static void override(uint32_t addr, void (**fn)(M68K *))
 {
-    dbg_last_call = addr;
+    dbg_last_call = addr; dbg_calls[dbg_ncall++ & 7] = addr;
+    if (addr == 0x01FF12) { if (*fn != ptile_hook) { orig_ptile = *fn; *fn = ptile_hook; } return; }
+    if (addr == 0x01FF64) { if (*fn != ftile_hook) { orig_ftile = *fn; *fn = ftile_hook; } return; }   /* (mods_override has none) */
+    if (addr == 0x0205CE && getenv("G4VTRACE")) { if (*fn != vaddr_trace) { orig_vaddr = *fn; *fn = vaddr_trace; } return; }
     if (addr == 0x020496) { *fn = host_wait_vblank; return; }
     if (addr == 0x01FB80 && mods_enabled) { if (*fn != pause_loop) { orig_pause_loop = *fn; *fn = pause_loop; } return; }
     mods_override(addr, fn);
@@ -1601,7 +2002,8 @@ static void rom_message(const char *title, const char *text)
 {
     fprintf(stderr, "%s: %s\n", title, text);
 #ifdef G4_SDL
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, text, NULL);
+    if (!getenv("G4HIDDEN"))                            /* G4HIDDEN (test aid): no box on the desktop */
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, text, NULL);
 #endif
 }
 
@@ -1625,6 +2027,7 @@ static void rom_check(const char *path, long size)
 
 int main(int argc, char **argv)
 {
+    const char *upscale_dir = NULL, *progress_file = NULL;   /* --build-upscaled DIR, --progress FILE */
     FILE *f; int i, net_mode = 0, net_port = 0, net_want = 2, net_want_seat = 0, online_start = 0; char net_addr[256]; const char *colours_file = NULL, *g2_file = NULL;
     setvbuf(stderr, NULL, _IONBF, 0);                    /* messages at once, also into a pipe (Windows) */
     if (argc == 2 && !strcmp(argv[1], "--version")) { printf("Ghost %s\n", GHOST_VERSION); return 0; }
@@ -1635,7 +2038,17 @@ int main(int argc, char **argv)
         return data_g2_mazes_json(&r, argv[3]) ? 0 : 1;
     }
     if (argc == 4 && !strcmp(argv[1], "--sfx-wavs")) return data_g2_sfx_wavs(argv[2], argv[3]) ? 0 : 1;
+    if (argc == 3 && !strcmp(argv[1], "--chd-check")) {   /* test: decode every block of a CHD and check its CRC */
+        chd *cc = chd_open(argv[2]); int bad;
+        if (!cc) { fprintf(stderr, "not a CHD this reader handles\n"); return 1; }
+        bad = chd_check_all(cc, NULL); chd_close(cc);
+        printf("%d blocks failed\n", bad); return bad ? 1 : 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "--disc-voice")) return mat_disc_g2_voice(argv[2], argv[3]) ? 0 : 1;   /* test: from a MAT2 disc */
+    if (argc == 4 && !strcmp(argv[1], "--disc-sfx")) return mat_disc_g2_sfx(argv[2], argv[3]) ? 0 : 1;
     if (argc == 4 && !strcmp(argv[1], "--build-sfx")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_sfx(launch_zip_for(&r, "136043-1120.16r"), launch_zip_for(&r, "136043-1119.16s"), argv[3], 74) ? 0 : 1; }
+    if (argc == 5 && !strcmp(argv[1], "--build-nes")) return data_nes_levels(argv[2], argv[3], argv[4]) ? 0 : 1;   /* NESROM G4ROM OUT */
+    if (argc == 5 && !strcmp(argv[1], "--build-nes-music")) return data_nes_music(argv[2], argv[3], argv[4]) ? 0 : 1;   /* NESROM G4ROM OUT */
     if (argc == 4 && !strcmp(argv[1], "--build-g3")) { static launch_roms r; launch_scan(argv[2], &r); fprintf(stderr, "Atari side 2: %s\nDeeper Dungeons: %s\n", r.atr_orig[0] ? r.atr_orig : "-", r.atr_dd[0] ? r.atr_dd : "-"); return data_g3_levels(&r, argv[3]) ? 0 : 1; }
     if (argc == 4 && !strcmp(argv[1], "--build-levels")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_levels(&r, argv[3]) ? 0 : 1; }
     if (argc == 5 && !strcmp(argv[1], "--build-all-colours")) {   /* test: both parts of arcade_colours.txt */
@@ -1644,6 +2057,7 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && !strcmp(argv[1], "--build-attract")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_attract(&r, argv[3], NULL) ? 0 : 1; }
     if (argc == 3 && !strcmp(argv[1], "--dragons")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_dragons_check(&r) ? 0 : 1; }
+    if (argc == 3 && !strcmp(argv[1], "--g2-walls-probe")) { extern int data_g2_walls_probe(const launch_roms *); static launch_roms r; launch_scan(argv[2], &r); return data_g2_walls_probe(&r) ? 0 : 1; }   /* test aid */
     if (argc == 4 && !strcmp(argv[1], "--build-sprites")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_sprites(&r, argv[3]) ? 0 : 1; }
     if (argc == 5 && !strcmp(argv[1], "--build-colours")) { static launch_roms r; launch_scan(argv[2], &r); return data_g2_colours(&r, argv[3], argv[4]) ? 0 : 1; }
     if (argc == 4 && !strcmp(argv[1], "--build-speech"))   /* data step (test): g2_speech.bin from a gauntlet2.zip */
@@ -1665,7 +2079,8 @@ int main(int argc, char **argv)
             snprintf(res, sizeof res, "%dx%d", launch_resolutions[ch.res][0], launch_resolutions[ch.res][1]);
             av[n++] = "--resolution"; av[n++] = res; av[n++] = "--display"; av[n++] = (char *)disp[ch.display];
             av[n++] = "--aspect"; av[n++] = (char *)asp[ch.aspect];
-            if (ch.pack[0]) { av[n++] = "--pack"; av[n++] = ch.pack; } }
+            if (ch.pack[0]) { av[n++] = "--pack"; av[n++] = ch.pack; }
+            if (ch.wide) av[n++] = "--widescreen"; }
         if (ch.mode == LAUNCH_HOST) { snprintf(port_arg, sizeof port_arg, "%d", ch.players); av[n++] = "--host"; av[n++] = "47100"; av[n++] = "--players"; av[n++] = port_arg; }
         if (ch.mode == LAUNCH_JOIN) { snprintf(join_arg, sizeof join_arg, "%s%s", ch.join, strchr(ch.join, ':') ? "" : ":47100"); av[n++] = "--join"; av[n++] = join_arg; }
         av[n] = NULL; argc = n; argv = av;
@@ -1692,13 +2107,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--teamplayer")) teamplayer = 1;
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav_open(argv[++i]);
         else if (!strcmp(argv[i], "--extract-music") && i + 1 < argc) extract_music_start(argv[++i]);
-        else if (!strcmp(argv[i], "--progress") && i + 1 < argc) extract_progress_file(argv[++i]);
+        else if (!strcmp(argv[i], "--progress") && i + 1 < argc) { progress_file = argv[i + 1]; extract_progress_file(argv[++i]); }
+        else if (!strcmp(argv[i], "--build-upscaled") && i + 1 < argc) upscale_dir = argv[++i];   /* the Upscaled pack (g4upscale.c) */
         else if (!strcmp(argv[i], "--nosound")) no_sound = 1;
         else if (!strcmp(argv[i], "--nomusic")) mods_no_music = 1;
         else if (!strcmp(argv[i], "--resolution") && i + 1 < argc) { int w, h; if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= 320 && h >= 224) { video_w = w; video_h = h; } }
         else if (!strcmp(argv[i], "--display") && i + 1 < argc) { const char *v = argv[++i]; video_display = !strcmp(v, "fullscreen") ? 1 : !strcmp(v, "borderless") ? 2 : 0; }
         else if (!strcmp(argv[i], "--aspect") && i + 1 < argc) { const char *v = argv[++i]; video_aspect = !strcmp(v, "square") ? 1 : !strcmp(v, "stretch") ? 2 : !strcmp(v, "sharp") ? 3 : 0; }
         else if (!strcmp(argv[i], "--pack") && i + 1 < argc) snprintf(video_pack, sizeof video_pack, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--widescreen")) video_wide = 1;
         else if (!strcmp(argv[i], "--dump-tiles") && i + 1 < argc) pack_dump_open(argv[++i]);
         else if (!strcmp(argv[i], "--music-volume") && i + 1 < argc) audio_vol_music = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--sfx-volume") && i + 1 < argc) audio_vol_sfx = atoi(argv[++i]);
@@ -1708,7 +2125,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--level-set") && i + 1 < argc) {
             const char *set = argv[++i];
             if (!strcmp(set, "gauntlet2")) level_set_g2 = 1;
-            else if (!strcmp(set, "gauntlet3")) level_set_g2 = level_set_g3 = 1;
+            else if (!strcmp(set, "gauntlet3") || !strcmp(set, "deeper")) level_set_g2 = level_set_g3 = 1;
             else if (strcmp(set, "gauntlet4")) { fprintf(stderr, "--level-set gauntlet4 | gauntlet2 | gauntlet3\n"); return 1; }
         }
         else if (!strcmp(argv[i], "--g2-levels") && i + 1 < argc) g2_file = argv[++i];
@@ -1717,7 +2134,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--players") && i + 1 < argc) net_want = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--seat") && i + 1 < argc) net_want_seat = atoi(argv[++i]);   /* joiner: 1-3 (2P-4P) */
         else if (!strcmp(argv[i], "--online-start")) online_start = 1;
-        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) net_delay = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) net_delay = atoi(argv[++i]), net_delay_fixed = 1;
         else if (!strcmp(argv[i], "--join") && i + 1 < argc) {
             char *colon; net_mode = 2;
             snprintf(net_addr, sizeof net_addr, "%s", argv[++i]);
@@ -1730,13 +2147,25 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) {
             char *p = argv[++i];
             while (*p && nshots < 64) { shots[nshots++] = (int)strtol(p, &p, 10); if (*p == ',') p++; }
-        } else if (!strcmp(argv[i], "--press") && i + 1 < argc && npresses < 32) {
+        } else if (!strcmp(argv[i], "--press") && i + 1 < argc && npresses < 1024) {
             char b[16]; int from, to, player = 1; const char *spec = argv[++i];
             if (spec[0] >= '1' && spec[0] <= '4' && spec[1] == ':') { player = spec[0] - '0'; spec += 2; }
             if (sscanf(spec, "%15[a-z]@%d-%d", b, &from, &to) != 3) { fprintf(stderr, "bad --press %s\n", argv[i]); return 1; }
             presses[npresses].button = button(b); presses[npresses].from = from; presses[npresses].to = to;
             presses[npresses].player = player - 1; npresses++;
         }
+    }
+    if (upscale_dir) {                                   /* --build-upscaled DIR: the Upscaled pack from this ROM, then the
+                                                            rest (the launcher runs it with --extract-music in the background) */
+        FILE *rf = fopen(argv[1], "rb"); uint8_t *rb; long rn;
+        if (!rf) return 1;
+        fseek(rf, 0, SEEK_END); rn = ftell(rf); fseek(rf, 0, SEEK_SET);
+        rb = (uint8_t *)malloc((size_t)rn);
+        if (!rb || fread(rb, 1, (size_t)rn, rf) != (size_t)rn) { fclose(rf); return 1; }
+        fclose(rf);
+        if (!pack_build_upscaled(rb, (size_t)rn, upscale_dir, progress_file)) fprintf(stderr, "upscaled pack: FAILED\n");
+        free(rb);
+        if (!extract_music_active) return 0;
     }
     if (getenv("G4MAXFRAMES")) max_frames = atol(getenv("G4MAXFRAMES"));
     if (getenv("G4YMLOG") && (ymlog = fopen(getenv("G4YMLOG"), "w"))) audio_write_hook = ymlog_write;   /* test aid: stop after N frames */
@@ -1768,6 +2197,26 @@ int main(int argc, char **argv)
                 snprintf(path, sizeof path, "%.*sgauntlet3_levels.bin", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
                 if ((t = fopen(path, "rb"))) { fclose(t); ok3 = mods_load_g3(path); }
             }
+            {   /* GAUNTLET III, the NES quest: nes_levels.bin, same places */
+                FILE *tn = fopen("nes_levels.bin", "rb");
+                if (tn) { fclose(tn); mods_load_nes("nes_levels.bin"); }
+                else {
+                    char path[1024]; const char *slash = strrchr(argv[0], '/'), *bs = strrchr(argv[0], '\\');
+                    if (bs > slash) slash = bs;
+                    snprintf(path, sizeof path, "%.*snes_levels.bin", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+                    if ((tn = fopen(path, "rb"))) { fclose(tn); mods_load_nes(path); }
+                }
+            }
+            {   /* the NES Gauntlet's music (Battle Mode's shuffle): nes_music.bin, same places */
+                FILE *tm = fopen("nes_music.bin", "rb");
+                if (tm) { fclose(tm); mods_load_nes_music("nes_music.bin"); }
+                else {
+                    char path[1024]; const char *slash = strrchr(argv[0], '/'), *bs = strrchr(argv[0], '\\');
+                    if (bs > slash) slash = bs;
+                    snprintf(path, sizeof path, "%.*snes_music.bin", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+                    if ((tm = fopen(path, "rb"))) { fclose(tm); mods_load_nes_music(path); }
+                }
+            }
             if (level_set_g3) {
                 if (!ok3) { fprintf(stderr, "level set: gauntlet3_levels.bin not found\n"); return 1; }
                 mods_use_g3();
@@ -1789,12 +2238,15 @@ int main(int argc, char **argv)
         }
     }
     if (use_window) window_open();
-    rom_hash_value = hash_bytes(hash_bytes(hash_bytes(2166136261u, g4_mem, 0x100000), g4_mem + 0x380000, mods_g2_size()), g4_mem + 0x300000, mods_g3_size());
+    rom_hash_value = hash_bytes(hash_bytes(hash_bytes(2166136261u, g4_mem, 0x100000), g4_mem + 0x380000, mods_g2_size()), g4_mem + 0x300000, mods_g3_size()) ^ (mods_nes_size() ? hash_bytes(2166136261u, g4_mem + 0x280000, mods_nes_size()) : 0)
+                    ^ (mods_nes_music_size() ? hash_bytes(2166136261u ^ 0x5A5A, g4_mem + NES_MUSIC_AT, mods_nes_music_size()) : 0);
     saved_argc = argc; saved_argv = argv;                 /* (host_relaunch) */
     if (net_mode) {
         uint32_t h = rom_hash_value;                     /* the level set must match too */
         net_idle = net_wait_events;
+        mods_shop_mine(net_upg_mine);                    /* this player's shop upgrades travel with them */
         if (net_mode == 1) net_host(net_port, net_want, h); else net_join(net_addr, net_port, h, net_want_seat);
+        if (getenv("G4MODDEBUG")) { int q, k; for (q = 0; q < 4; q++) { fprintf(stderr, "net: seat %d shop upgrades", q); for (k = 0; k < NET_UPG; k++) fprintf(stderr, " %d", net_upg[q][k]); fprintf(stderr, "\n"); } }
         if (net_teamplayer) teamplayer = 1;
         if (online_start && getenv("G4ONLINEPRESS") && npresses < 32) {   /* test aid: one press after the restart */
             char b[16]; int from, to;

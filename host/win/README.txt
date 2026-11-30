@@ -62,13 +62,35 @@ to ghost.exe, for example packs\MyPack\, with
   game draws it), and so is each Gauntlet II attract screen that stays still for half a
   second (leave the game at the title to see them). Copy the ones you want into your pack's folder, redraw them at your scale,
   done. Those saved pictures come from your own ROM: share your own drawings, not them.
+  UPSCALED PACK (new): "Build the data files" now also makes packs\upscaled from your
+  Gauntlet 4 ROM alone: every picture in the game (heroes, monsters, walls, floors, the font,
+  the panel...) enlarged four times with Scale2x, a pixel-art enlarger that rounds off
+  staircase edges without blurring. It keeps the game's own colours (levels, players, fades).
+  Choose it in the launcher: Video -> Graphics pack -> upscaled. It is one file,
+  pictures.bin, made from your ROM: never share or upload it.
+  "Palette" packs (a line "colours = palette" in pack.txt): the pictures hold the game's own
+  colour numbers instead of colours, so the game colours them as it draws -- level colours,
+  player colours, fades and flashes all work. Their tiles are known by the tile's SHAPE, so
+  one picture serves every colouring of it.
+  XBLA HD PACK (new, experimental): the Xbox 360 Gauntlet (Xbox Live Arcade) redrew every
+  arcade Gauntlet picture at four times the size. make_hd_pack.py (in the source project)
+  turns your own copy of it plus gauntlet4.bin into a palette pack, packs\xbla_hd: every
+  Gauntlet 4 picture that is the arcade's picture (or almost: Tengen's few changed pixels
+  stay as they were, enlarged) gets the HD drawing -- the heroes, many monsters, items and
+  generators, and the floors and wall pieces of Gauntlet 4's levels (in each level's own
+  colours). Gauntlet 4's new pictures (and the Gauntlet II mazes' own floors) stay as they are.
+  Anything the XBLA cannot cover comes from the upscaled pack (its pictures.bin is copied
+  into packs\xbla_hd), and the text uses the XBLA's own HD letters where Gauntlet 4's match.
+  Choose it in the launcher: Video -> Graphics pack -> xbla_hd. It is made from your own
+  copies: never share or upload it.
 
 ONLINE FROM INSIDE THE GAME (new): after the title, SELECT PLAY offers LOCAL GAME (the usual
 MODE SELECT) or ONLINE: HOST GAME or JOIN GAME.
   HOST GAME: you are 1P (red). The screen lists who has joined and in which colour; press
     Start when everyone is in (B cancels). Others join you on port 47100: on a home network
-    they type your computer's address (e.g. 192.168.1.20); over the internet your router must
-    pass port 47100 (TCP) to your computer. Windows may ask once whether to allow it: allow.
+    they type the address shown on the HOST GAME screen (ADDRESS:, e.g. 192.168.1.20); over
+    the internet they type your public address instead, and your router must pass port 47100
+    (TCP) to your computer (see 4a). Windows may ask once whether to allow it: allow.
   JOIN GAME: type the host's address on the keyboard and press Enter (Esc goes back; the last
     address is remembered). Pick your colour with left/right (2P blue, 3P yellow, 4P green).
   When the host starts, every copy restarts once by itself (the window closes and reopens),
@@ -92,7 +114,7 @@ track it is on, and Esc stops it). With the original arcade Gauntlet zip (and th
 ROM) it also makes arcade_colours.txt, the arcade colours for Gauntlet 4's own levels.
 With Deeper Dungeons -- the Atari 8-bit disk (.atr) or the Commodore 64 tape (side 2,
 .tap) -- next to the ROMs, plus the Gauntlet 4 ROM, it makes gauntlet3_levels.bin, the
-GAUNTLET III level set (see below); side 2 of the Atari Gauntlet disk (.atr) -- or the
+DEEPER DUNGEONS level set (see below); side 2 of the Atari Gauntlet disk (.atr) -- or the
 Commodore 64 Gauntlet as a cartridge file (.crt, e.g. a one-load conversion) -- adds the
 Atari's own mazes. So the Commodore 64 versions alone (tape + cartridge) are enough. The launcher knows the files by what is on them, so their names don't
 matter. With both Deeper Dungeons copies the Atari disk is used (all 11 treasure rooms;
@@ -110,6 +132,25 @@ ARCADE ZIPS: use a NON-MERGED MAME set. gauntlet.zip (Gauntlet) and gaunt2.zip
 are packed inside gauntlet.zip instead, and in a split set some shared files are missing
 from gaunt2.zip. The zip names themselves don't matter: the launcher knows the files
 by what is in them.
+
+MIDWAY ARCADE TREASURES DISCS: instead of the arcade zips you can put a disc image of
+your own Midway Arcade Treasures in the ROM folder (an .iso, .gcm or .chd file):
+  Gauntlet     Midway Arcade Treasures (GameCube, Xbox or PS2) or Extended Play (PSP)
+  Gauntlet II  Midway Arcade Treasures 2 (GameCube, Xbox or PS2)
+The launcher rebuilds the arcade ROM files from the disc (they come out exactly the same as
+MAME's). Gauntlet II's sound board is not on the disc, but its sounds are, as recordings:
+the launcher makes the Gauntlet II narration and sound effects from those instead (they can
+sound a little different from the ones made from gaunt2.zip; when both are there, the zip is
+used). PS2 discs work as MAME .chd files (made with chdman createcd or createdvd) or as
+plain .iso files.
+MIDWAY ARCADE ORIGINS (Xbox 360): one disc image (.iso) has both Gauntlet and Gauntlet II,
+INCLUDING Gauntlet II's sound board, so the narration and sound effects come out exactly
+as from gaunt2.zip. The PS3 version can't be used: its game files are encrypted on the
+disc.
+MIDWAY'S GREATEST ARCADE HITS VOLUME 2 (Dreamcast, as a .chd file): has Gauntlet (not
+Gauntlet II); the files come out exactly the same as MAME's. Arcade's Greatest Hits: The
+Atari Collection 2 (PlayStation) can't be used: its Gauntlet is converted, not the arcade
+ROMs.
 
 To check you have the right version, compare its fingerprint (any ROM manager or hash tool
 shows these). The September 1993 ROM is 1,048,576 bytes with
@@ -166,9 +207,12 @@ its slot; the next gamepad plugged in takes it. Until a second player exists (a 
 gamepad, or the keyboard's player 2 keys used once), the game is told nothing is plugged
 into port 2, so player 1 can choose any hero, the Valkyrie included.
 
+The launcher's "Controls" page shows these keys too.
+
 In the game: on the level screen press Start to join, then C to begin (the screen shows
-"PUSH START" / "PUSH C-BTN"). To play another hero, move the d-pad up/down on the level
-screen BEFORE pressing Start. The menus are moved through with the d-pad and Start.
+"PUSH START" / "PUSH C-BTN"). To play another hero, move the d-pad up/down BEFORE pressing
+Start (Quest: on the "Select player." screen); the hero's name above your panel changes.
+Every player keeps their own colour. The menus are moved through with the d-pad and Start.
 Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
 
 
@@ -177,8 +221,10 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
 
   Select Game   After choosing Arcade or Record mode, a SELECT GAME screen asks for
                 GAUNTLET, GAUNTLET II (the Gauntlet II mazes; needs gauntlet2_levels.bin)
-                or GAUNTLET III (the Atari mazes; needs gauntlet3_levels.bin), each file
-                next to ghost.exe -- without either the screen is skipped.
+                or DEEPER DUNGEONS (the Atari mazes; needs gauntlet3_levels.bin), each file
+                next to ghost.exe -- without either the screen is skipped. Quest mode
+                has its own SELECT GAME: GAUNTLET III (see below) or GAUNTLET IV (the
+                game's own quest).
 
   Start Level   Arcade and Record mode Options: Level 1 (normal) or Level 8. With
                 8 the game starts on the real level 8 map, every time, with the level-1
@@ -187,23 +233,41 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 last game ended on.) Change it in each mode's Options screen before
                 starting.
 
-  Hero choice   Arcade and Record mode: every player can be any hero, and two players
-                can be the same hero. On "SELECT PLAYER BY LEVER UP/DOWN" (and before
+  Hero choice   Arcade, Record and Quest mode (GAUNTLET III and GAUNTLET IV): every
+                player can be any hero, and two players can be the same hero. On
+                "SELECT PLAYER BY LEVER UP/DOWN" / "Select player." (and before
                 joining a game in progress) press up/down to change your hero; the name
                 on your panel changes with it. Each player keeps their colour: player 1
                 red, 2 blue, 3 yellow, 4 green -- a red Elf, a blue Wizard, and so on.
-                Quest and Battle mode keep the original choice (one of each hero).
+                Passwords remember the hero: any player can type any hero's password
+                and becomes that hero. Battle mode keeps the original choice.
+
+  Password      Quest mode (GAUNTLET III and GAUNTLET IV), typing a password: tap B to
+                take back one letter; hold B (or press B with nothing typed) to drop
+                the password -- "Enter password?" comes back with NO lit, so A or C
+                starts a new game. B on that question goes back to your name.
+
+  Leaving a     Quest mode: on the name screen, press B with no name typed to leave;
+  Quest         when every player has left, the QUEST menu comes back (B there steps
+                back further). During a quest, press Start for the CAMP screen and
+                Left/Right to its last page, "Options": Up/Down choose, A or C makes
+                MUSIC / EFFECTS / VOICE louder and B softer, and A on EXIT TO MENU
+                asks ARE YOU SURE? -- A again ends the quest (back to SELECT PLAY);
+                B, Up or Down keeps playing. The game's own way still works
+                too: hold A+B+C and press Start.
 
   Logo          In Arcade and Record mode the logo beside the maze names the game you are
                 playing: GAUNTLET for the Gauntlet mazes, GAUNTLET II for the Gauntlet II
-                mazes, GAUNTLET III for the Atari ones. Quest and Battle mode keep
-                GAUNTLET 4.
+                mazes, GAUNTLET for the Deeper Dungeons ones. Quest mode shows GAUNTLET
+                III or GAUNTLET 4, Battle mode keeps GAUNTLET 4.
 
   Pause menu    Press Start during play to pause: a menu appears under the PAUSE box.
                 Up/Down choose, Start (or A / C) confirms: RESUME        carry on EXIT TO
-                MENU  end the game and go back (Arcade: title screen, Record/Battle: mode
+                MENU  asks ARE YOU SURE? (NO is lit; pick YES to quit, B goes back), then
+                ends the game and goes back (Arcade: title screen, Record/Battle: mode
                 select) It uses the game's own unpause and quit. Not in Quest mode, whose
-                pause shows the map. Online, any player can steer the menu.
+                pause is the CAMP screen (see "Leaving a Quest"). Online, any player can
+                steer the menu.
 
   Arcade colours
                 Floors and walls in the colours of the 1985 arcade game, in full colour
@@ -214,30 +278,160 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 the menu item does not appear. It changes only the picture, so online
                 players can each choose their own.
 
-  GAUNTLET III  Arcade and Record mode play the mazes of the Atari 8-bit Gauntlet's
+  GAUNTLET III  (Being built.) The NES Gauntlet's quest for the Sacred Orb, as a Quest
+                mode: choose Quest Mode, then GAUNTLET III. Gauntlet 4's Quest Hub
+                leads to the five Labyrinths: FOREST, DUNGEON, WATER, COURT and the
+                VAULT (in the castle's place). Each Labyrinth plays the NES rooms in
+                order (COURT rooms 1-19, FOREST 20-41, DUNGEON 42-62, WATER 63-78,
+                VAULT 79-100), with Gauntlet II's rules (acid blobs, super sorcerers,
+                stun tiles, traps...), and ends in a Gauntlet IV boss chamber; then
+                back to the hub. Needs nes_levels.bin next to ghost.exe: put your NES
+                Gauntlet (.nes) in the ROM folder and use "Build the data files".
+                The merchant (in his shop on the hub) and Morack have their own lines.
+                Each Labyrinth ends in a Gauntlet IV tower top with its own dragon: COURT red
+                (Fire chamber), FOREST green (Earth), DUNGEON yellow (Wind), WATER blue, and
+                the VAULT's golden dragon in the Castle; the special floor tiles are gone.
+                The VAULT's "?" room (map 95) hides an extra armor potion in a locked chest.
+                Transporters work as on the NES: one leads to the nearest other transporter
+                on screen; with none in view you come out of the SAME one on its far side
+                (or the nearest free side), so a lone transporter in a corridor lets you pass.
+                The NES game's power potions give the matching Gauntlet 4 power-up (shot
+                power, shot speed, magic, fight power, armor), and its poison is the skull
+                flask: as in Gauntlet II, 50 health lost and dizzy for 10-20 seconds (food
+                cures it). Shoot it instead and the monsters slow down for 30 seconds. Run "Build the data files" again to update nes_levels.bin.
+                Rooms whose plan uses a Gauntlet II wall style Gauntlet IV lacks (6 and up) get
+                Gauntlet II's own wall pictures, read from your arcade ROM -- as do the 11 Gauntlet
+                II arcade mazes with those styles. Floors are Gauntlet II's own everywhere in
+                GAUNTLET III (rooms, boss floors and the hub) and the Gauntlet II mazes, with Gauntlet II's wall shadows
+                (g2_sprites.bin and gauntlet2_levels.bin: run "Build the data files" again in the
+                launcher to update them).
+                After 300 seconds in a Labyrinth room every door opens by itself ("ALL DOORS
+                ARE NOW OPEN"); locked chests stay shut. Not on boss floors.
+                THE VAULT'S END: when the golden dragon dies, stairs open behind it to the
+                Orb chamber. Keys and bomb potions are taken there, and the Sacred Orb (a
+                yellow jewel) lies in the middle behind a locked door. Alone, you are told
+                to claim your destiny and the door opens. With friends, each hero answers
+                "Are you here for the Sacred Orb?" -- if anyone says yes, everyone fights
+                until one hero is left: a hero who said yes takes the Orb, one who said no
+                gets the choice. If all say no, the door simply opens. Walk onto the Orb
+                to take it (ENDING 1), or shoot it: it shatters, stairs appear in the
+                lower-left corner, and the golden dragon waits on the floor below again.
+                Beat it to return to the hub; the merchant's talk then leads to ENDING 2.
+                There are no treasure rooms; instead treasure gives 50% more gold. The
+                maps keep their NES numbers (so a number is skipped where a treasure
+                room was). Each room starts where the NES puts you; rooms with open sides wrap around left
+                and right as on the NES; secret walls and chests hold what the NES
+                hides in them (some rooms hide their exit that way). In the VAULT, exits
+                that would lead back are FAKE EXITs. Gauntlet II's narration and
+                sound effects play here too. Not yet: the
+                dragons in the boss chambers, the "?" clue rooms, and the texts after
+                each Labyrinth.
+
+  Battle Mode music
+                Battle mode plays a new tune each round, in a shuffled order: Gauntlet
+                4's own (The SPARK) and six tunes from the NES Gauntlet, played on the
+                Mega Drive sound chips with Gauntlet 4's instruments. Every tune plays
+                once before any plays again. Needs nes_music.bin next to ghost.exe: put
+                your NES Gauntlet (.nes) in the ROM folder and use "Build the data
+                files". Without it, every round plays The SPARK as before. Online, every
+                player needs the same file (the game checks it with the level files).
+
+  Deeper Dungeons
+                Arcade and Record mode play the mazes of the Atari 8-bit Gauntlet's
                 Deeper Dungeons disk (128 mazes) plus the 20 mazes of the Atari's own
                 Gauntlet disk that are not arcade Gauntlet mazes (the rest of that disk
-                is the arcade game's): 126 mazes and 22 treasure rooms. Choose GAUNTLET
-                III on the SELECT GAME screen (or --level-set gauntlet3). As on the Atari:
+                is the arcade game's): 126 mazes and 22 treasure rooms. Choose DEEPER
+                DUNGEONS on the SELECT GAME screen (or --level-set gauntlet3). As on the Atari:
                 levels 1-7 are mazes 1-7, then the others in a shuffled order, each one
                 turned a random way of four; a treasure room on level 14 and then every
                 4 to 7 levels. As on the Atari, a treasure room gives you 20 to 30
                 seconds: treasure there scores nothing when you pick it up, but get out
                 through an exit in time and each hero scores 100 for every treasure they
                 took; run out of time and there is no bonus. Some mazes make shots
-                hurt or stun other players (shown at the start). Poisoned food (the skull
-                flask) costs health and makes you dizzy, as in Gauntlet II. It plays like
-                Gauntlet otherwise: no Gauntlet II extras, Gauntlet 4's music and voice.
+                hurt or stun other players (shown at the start). Poisoned food (shown as a
+                flask with a skull) works as on the Atari: a hero with power-ups loses one of
+                them; a hero without loses a potion (if any) and 100 health. Shooting it
+                just destroys it. It plays like Gauntlet
+                otherwise: no Gauntlet II extras, Gauntlet 4's music, Gauntlet II's
+                narration.
                 Colours as on the Atari: each maze has its walls in one colour (grey,
                 gold, red, purple, blue, aqua or green). With COLOURS: MEGA DRIVE the
                 nearest Gauntlet 4 wall colours are used; with COLOURS: ARCADE the Atari's
                 own shades on a black floor. Needs gauntlet3_levels.bin
                 next to ghost.exe (launcher: Build the data files). Online, everyone
                 needs the same file.
-                Why "GAUNTLET III"? The Deeper Dungeons were the original game's real
-                follow-up. The games actually sold as Gauntlet III -- two different ones,
-                by two different developers -- play nothing like the original. The less
-                spoken about the real Gauntlet III, the better.
+
+  Shop          Choose SHOP on the MODE SELECT screen (not online). Record mode earns
+                shop points: when a run ends with ABORT on the results screen after
+                a level, each player gets the score per coin gained in that sitting
+                (1 point of score = 1 shop point). In the shop pick your player
+                number (the controller you play with), then ARCADE MODE or QUEST MODE,
+                then a hero or a group of upgrades. A or C buys, B goes back. Each
+                list only shows what you can buy next. Upgrades work in Arcade and
+                Quest mode, not in Battle or Record:
+                  Hero power-ups    "START" (500K): that hero starts with the power-up.
+                                    It appears once that hero has found the hidden
+                                    potion for it in that mode. "PERM" (750K, after
+                                    START): the hero keeps it after continuing, and the
+                                    thief can't steal it.
+                  ARCADE UPGRADES   CREDITS 10 to 20, then INFINITE CREDITS (you never
+                                    use up credits); OWN CREDITS (your credits aren't
+                                    shared, at least 9); START 2500HP to 50000HP (each
+                                    coin gives at least that much health); NO HEALTH
+                                    DRAIN (health stops counting down; damage still
+                                    hurts).
+                  Quest heroes      XP +1% up to +50% experience for that hero.
+                  GAUNTLET IV       for each hero, in GAUNTLET IV's Quest: HEAL RING
+                                    (always worn: no damage from the Fire tower's tiles
+                                    and no health countdown), NO STREAM (the Wind
+                                    tower's stream tiles), NO NO-SHOT and NO NO-MAGIC
+                                    (those tiles do nothing to you), NO CONFUSE (the
+                                    Castle's tiles; shown once you have held the
+                                    DEFEND ORB).
+                  ULTIMATE CHALLENGE  GAUNTLET III and IV: offered after finishing that
+                                    Quest with all four heroes. Once bought, switch it
+                                    on in the Quest's Options ("Locked" until then).
+                                    While on: no shop upgrades, health locked to 750
+                                    (GAUNTLET III) or 2000 (GAUNTLET IV), no equipment
+                                    and no experience.
+                  ZOOM OUT          Arcade and Quest upgrades: 5% to 75% (1.25M, +50K a
+                                    step), then SEE ENTIRE MAP (5M). The play area shows
+                                    more of the maze, and everything in that bigger view
+                                    is alive: monsters move, shots fly to its edge and
+                                    magic reaches all of it. Generators spawn as often
+                                    as without zoom. With several players on one
+                                    computer the highest zoom of the players in the game
+                                    is used; online, the host's. Works with graphics
+                                    packs too.
+                  WIDESCREEN        launcher Video page: Widescreen on gives a 16:9
+                                    picture whose play area is wider (more maze to the
+                                    left and right, all of it alive) -- once a zoom has
+                                    been bought; online, the host's setting is used.
+                Online, your upgrades come with you: each player's are sent when the
+                game starts, and everyone's game uses them. The shop is not open while
+                online. Points and upgrades are kept in shop.cfg next to ghost.exe
+                (delete it to start over).
+                The shop's save, shop.cfg, is protected: each player's line carries a
+                check value. Change it by hand and that player starts again (the edited
+                file is kept as shop.cfg.edited; the SHOP shows RESET for that player).
+
+  Full Randomizer
+                Arcade mode only: choose FULL RANDOMIZER on the SELECT GAME screen. It
+                mixes the mazes of Gauntlet, Gauntlet II and Deeper Dungeons into one
+                game. Levels 1-7 are the first seven mazes of one of the three games,
+                picked at random; after that every other maze of all three comes in a
+                shuffled order, each one once before any repeats. Treasure rooms come
+                as in Deeper Dungeons (the first on level 14, then every 4 to 7 levels)
+                and are a random one of Gauntlet II's and Deeper Dungeons' rooms; a
+                Gauntlet II secret trick still earns a secret room. Every maze plays by
+                its own game's rules: Gauntlet II mazes with their extras and random
+                rules, Deeper Dungeons mazes with poisoned food and Atari colours,
+                Gauntlet mazes as plain Gauntlet. The logo above the score
+                panel shows which game the maze is from. Options -> Start Level 8 skips
+                the first seven. Treasure and secret rooms (here, in Gauntlet II and in
+                Deeper Dungeons) play Gauntlet 4's Treasure Room music; the next maze
+                brings the level tune back. Needs gauntlet2_levels.bin and gauntlet3_levels.bin
+                next to ghost.exe.
 
   Sound effects In the Gauntlet II mazes the arcade's own sound effects play for the things
                 Gauntlet 4 has no sound for: the dragon's head struck (a new pitch each
@@ -327,6 +521,10 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 walls, shots that stun or hurt), the treasure room, and the amulets.
                 Gauntlet 4's own sounds stay. make_data.sh makes the file from your
                 gauntlet2.zip.
+                Gauntlet II sound test: Options -> Sound Test has a fourth row, "G II",
+                under BGM (with g2_sfx.bin or g2_speech.bin). Its numbers are the
+                arcade's own service-mode sound test: 1-73 effects, 74-213 the voice,
+                with names from G2_SOUND_TEST.txt. Left/right picks, A or C plays.
                 Attract screens: with g2_attract.bin next to ghost.exe, Gauntlet 4's
                 attract loop (left alone at the title) is followed by the arcade
                 Gauntlet II screens: the title with its colour-cycling logo, the demo
@@ -465,12 +663,14 @@ if you use port forwarding and it does not connect).
    4b. Input delay
 
 A button press takes effect a few frames after you press it. That gives time for every
-player's presses to reach every computer, so all of the games stay identical. The default
-is 4 frames (about 1/15 of a second), which suits most connections.
+player's presses to reach every computer, so all of the games stay identical. When a game
+starts, the host times the connection to every player and picks the delay from the slowest
+one: 4 frames (about 1/15 of a second) on a home network, more over the internet. Too short
+a delay makes the game slow and the sound crackly, because every computer has to wait for
+the others' presses.
 
-If the game stutters or keeps pausing, the host can raise it: open host.bat in Notepad and
-add  --delay 6  (or 8) at the end of the ghost.exe line. Lower (2 or 3) feels snappier on
-a fast connection. Only the host's setting counts; it is sent to everyone.
+To set it yourself instead (host.bat only), open host.bat in Notepad and add  --delay 8  at
+the end of the ghost.exe line. Only the host's setting counts; it is sent to everyone.
 
 
    4c. Online messages (in the console window)
@@ -540,7 +740,7 @@ a fast connection. Only the host's setting counts; it is sent to everyone.
   --host PORT           host an online game on PORT
   --players N           with --host: total players, 2-4
   --join HOST:PORT      join an online game
-  --delay N             with --host: input delay in frames (default 4)
+  --delay N             with --host: input delay in frames (default: timed)
   --shot F,F,...        save those frames as pictures (.ppm)
   --out DIR             folder for the pictures
   --press [P:]BUTTON@F-F   hold a button from frame F to frame F (player P, default 1);

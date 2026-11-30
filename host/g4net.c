@@ -18,13 +18,16 @@
  * they joined; their buttons go to their seat's controller (net_seat).
  *
  * Messages: 1 byte type + payload, integers big-endian.
- *   HELLO  c->h  'G4NP' version rom_hash seat
- *   WELCOME h->c player players delay teamplayer seat[4]   (sent when the last player is in)
+ *   HELLO  c->h  'G4NP' version rom_hash seat upgrades[8]
+ *   WELCOME h->c player players delay teamplayer seat[4] upgrades[4][8]   (sent when the last player is in;
+ *                upgrades by seat: each player's shop upgrades, so every copy applies everyone's the same way)
  *   INPUT  c->h  frame buttons
  *   FRAME  h->c  frame b1 b2 b3 b4
  *   HASH   c->h  frame hash
  *   DESYNC h->c  frame
  *   REFUSE h->c  reason
+ *   PING   h->c  token      PONG c->h token   (before WELCOME: the host times the round trip
+ *                                              and picks the input delay from it)
  */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200112L                /* getaddrinfo under -std=c99 */
@@ -50,14 +53,17 @@ typedef int sock_t;
 #endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include "g4net.h"
+uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];   /* shop upgrades: ours (set before connecting), everyone's by seat */
 
-enum { M_HELLO = 1, M_WELCOME, M_INPUT, M_FRAME, M_HASH, M_DESYNC, M_REFUSE,
+enum { M_HELLO = 1, M_WELCOME, M_INPUT, M_FRAME, M_HASH, M_DESYNC, M_REFUSE, M_PING, M_PONG,
        L_HELLO = 16, L_WANT, L_STATE, L_GO };       /* the lobby (lobby_*) */
-enum { VERSION = 3, RING = 256 };       /* 2: extras (g4mods.c); 3: seats */
+enum { VERSION = 6, RING = 256 };       /* 2: extras (g4mods.c); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes */
 
 int net_active, net_player, net_players, net_delay = 4, net_teamplayer;
+int net_delay_fixed;                          /* --delay given: no automatic delay */
 int net_seat[4] = {0, 1, 2, 3};               /* player -> seat (controller port) */
 void (*net_idle)(void);                       /* called while waiting (window events) */
 
@@ -76,8 +82,8 @@ static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_
 static int msg_len(uint8_t type)
 {
     switch (type) {
-    case M_HELLO: return 1 + 13;
-    case M_WELCOME: return 1 + 8;
+    case M_HELLO: return 1 + 13 + NET_UPG;
+    case M_WELCOME: return 1 + 8 + 4 * NET_UPG;
     case L_HELLO: return 1 + 12;
     case L_WANT: return 1 + 1;
     case L_STATE: return 1 + 5;
@@ -87,6 +93,7 @@ static int msg_len(uint8_t type)
     case M_HASH: return 1 + 8;
     case M_DESYNC: return 1 + 4;
     case M_REFUSE: return 1 + 1;
+    case M_PING: case M_PONG: return 1 + 4;
     }
     return -1;
 }
@@ -141,6 +148,48 @@ static int take(int i, uint8_t *m)
 
 static void idle(void) { if (net_idle) net_idle(); }
 
+static double now_ms(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+#endif
+}
+
+/* host, before WELCOME: time 10 round trips to every client and pick the input delay.
+   A client needs the host's FRAME message for frame F before it runs F, and that message
+   waits for the client's own buttons for F (sent delay frames earlier): so the delay must
+   cover a whole round trip, with room for the internet's ups and downs. */
+static void pick_delay(int players)
+{
+    double worst = 0; int round, i;
+    for (round = 0; round < 10; round++) {
+        double t0 = now_ms(); int waiting = 0;
+        for (i = 1; i < players; i++) {
+            uint8_t m[5] = {M_PING}; put32(m + 1, (uint32_t)round); send_all(peer[i], m, 5); waiting |= 1 << i;
+        }
+        while (waiting && now_ms() - t0 < 2000) {
+            uint8_t m[160];
+            idle(); pump(5);
+            for (i = 1; i < players; i++)
+                while ((waiting & (1 << i)) && take(i, m))
+                    if (m[0] == M_PONG && get32(m + 1) == (uint32_t)round) {
+                        double rtt = now_ms() - t0; if (rtt > worst) worst = rtt;
+                        waiting &= ~(1 << i);
+                    }
+        }
+        if (waiting) worst = 2000;                       /* no answer in 2 s: assume the worst */
+    }
+    {   int d = (int)(worst / (1000.0 / 59.92)) + 3;     /* whole frames, rounded up, + 2 spare */
+        if (d < 4) d = 4; if (d > 30) d = 30;
+        net_delay = d;
+        fprintf(stderr, "net: slowest round trip %.0f ms -> input delay %d frames (%.0f ms)\n", worst, d, d * 1000.0 / 59.92);
+    }
+}
+
 /* ------------------------------------------------------------------ setup */
 static void sockets_init(void)
 {
@@ -154,7 +203,7 @@ static void sockets_init(void)
 
 void net_host(int port, int players, uint32_t rom_hash)
 {
-    sock_t ls; struct sockaddr_in a; int one = 1, joined = 1, confirmed = 0, i; uint8_t m[16], seat_of[4] = {0, 0, 0, 0};
+    sock_t ls; struct sockaddr_in a; int one = 1, joined = 1, confirmed = 0, i; uint8_t m[160], seat_of[4] = {0, 0, 0, 0}, upg_of[4][NET_UPG];
     sockets_init();
     if (players < 2 || players > 4) die("--players must be 2-4");
     ls = socket(AF_INET, SOCK_STREAM, 0);
@@ -192,6 +241,7 @@ void net_host(int port, int players, uint32_t rom_hash)
                 }
                 confirmed |= 1 << i;
                 seat_of[i] = m[13] >= 1 && m[13] <= 3 ? m[13] : 0;
+                memcpy(upg_of[i], m + 14, NET_UPG);
                 joined++;
                 fprintf(stderr, "net: a player joined (%d of %d)\n", joined, players);
             }
@@ -203,19 +253,22 @@ void net_host(int port, int players, uint32_t rom_hash)
     {   /* slots 1..players-1 in order, so peer[i] is player i + 1; seats as asked (else the first free) */
         int j = 1, used = 1, k;
         uint8_t seats[4] = {0, 0, 0, 0};
+        memset(net_upg, 0, sizeof net_upg); memcpy(net_upg[0], net_upg_mine, NET_UPG);   /* the host is seat 0 */
         for (i = 1; i < 4; i++) if (peer[i] != BADSOCK) {
             sock_t t = peer[i]; uint8_t want = seat_of[i];
             peer[i] = BADSOCK; peer[j] = t;
             if (!want || (used & (1 << want))) for (want = 1; want < 4 && (used & (1 << want)); want++) {}
-            seats[j] = want; used |= 1 << want; j++;
+            seats[j] = want; used |= 1 << want; memcpy(net_upg[want], upg_of[i], NET_UPG); j++;
         }
         net_teamplayer = 0;
         for (k = 0; k < players; k++) { net_seat[k] = seats[k]; if (seats[k] >= 2) net_teamplayer = 1; }
     }
+    if (!net_delay_fixed) pick_delay(players);
     for (i = 1; i < players; i++) {
-        uint8_t w[9] = {M_WELCOME, (uint8_t)i, (uint8_t)players, (uint8_t)net_delay, (uint8_t)net_teamplayer,
+        uint8_t w[9 + 4 * NET_UPG] = {M_WELCOME, (uint8_t)i, (uint8_t)players, (uint8_t)net_delay, (uint8_t)net_teamplayer,
                         (uint8_t)net_seat[0], (uint8_t)net_seat[1], (uint8_t)net_seat[2], (uint8_t)net_seat[3]};
-        send_all(peer[i], w, 9);
+        memcpy(w + 9, net_upg, 4 * NET_UPG);
+        send_all(peer[i], w, (int)sizeof w);
     }
     fprintf(stderr, "net: %d players, input delay %d frames%s -- starting\n", players, net_delay,
             net_teamplayer ? ", Team Player" : "");
@@ -237,10 +290,50 @@ static sock_t connect_to(const char *host, int port)
     freeaddrinfo(res);
     return got;
 }
+/* This computer's IPv4 addresses for the HOST GAME screen (display only; up to max, best first).
+   First the address of the way out to the internet (a UDP "connect" to a documentation address
+   picks the route; nothing is sent), then the others the computer's name resolves to (Tailscale,
+   a second network card). Skipped: loopback, link-local 169.254, and the 172.16-31 virtual
+   networks (WSL, Hyper-V, Docker) unless nothing else is found. */
+static int addr_skip(const uint8_t *b) { return b[0] == 127 || b[0] == 0 || (b[0] == 169 && b[1] == 254); }
+static int addr_virtual(const uint8_t *b) { return b[0] == 172 && b[1] >= 16 && b[1] <= 31; }
+int lobby_local_addrs(char out[][16], int max)
+{
+    uint8_t got[16][4]; int n = 0, i, k, pass;
+    {   sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+        if (s != BADSOCK) {
+            struct sockaddr_in a, me; socklen_t ml = sizeof me;
+            memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(9);
+            a.sin_addr.s_addr = htonl(0xC0000201);             /* 192.0.2.1 (TEST-NET-1) */
+            if (connect(s, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(s, (struct sockaddr *)&me, &ml) == 0) {
+                memcpy(got[n], &me.sin_addr, 4); if (!addr_skip(got[n])) n++;
+            }
+            sock_close(s);
+        }
+    }
+    {   char name[256]; struct addrinfo hints, *res, *r;
+        memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+        if (gethostname(name, sizeof name) == 0 && getaddrinfo(name, NULL, &hints, &res) == 0) {
+            for (r = res; r && n < 16; r = r->ai_next) {
+                const uint8_t *b = (const uint8_t *)&((struct sockaddr_in *)r->ai_addr)->sin_addr;
+                for (k = 0; k < n && memcmp(got[k], b, 4); k++) {}
+                if (k == n && !addr_skip(b)) memcpy(got[n++], b, 4);
+            }
+            freeaddrinfo(res);
+        }
+    }
+    k = 0;
+    for (pass = 0; pass < 2; pass++)                           /* real networks first, virtual ones only if none */
+        for (i = 0; i < n && k < max; i++)
+            if (addr_virtual(got[i]) == pass && (pass == 0 || k == 0))
+                snprintf(out[k++], 16, "%u.%u.%u.%u", got[i][0], got[i][1], got[i][2], got[i][3]);
+    return k;
+}
+
 static void sleep_ms(int ms) { struct timeval tv; tv.tv_sec = 0; tv.tv_usec = ms * 1000; select(0, NULL, NULL, NULL, &tv); }
 void net_join(const char *host, int port, uint32_t rom_hash, int seat)
 {
-    uint8_t m[16]; int tries;
+    uint8_t m[160]; int tries;
     sockets_init();
     for (tries = 0; tries < 60 && peer[0] == BADSOCK; tries++) {   /* the host may still be restarting:
                                                                      keep trying for about 15 seconds */
@@ -250,15 +343,18 @@ void net_join(const char *host, int port, uint32_t rom_hash, int seat)
     if (peer[0] == BADSOCK) die("cannot connect to the host");
     sock_setup(peer[0]);
     m[0] = M_HELLO; memcpy(m + 1, "G4NP", 4); put32(m + 5, VERSION); put32(m + 9, rom_hash); m[13] = (uint8_t)seat;
-    send_all(peer[0], m, 14);
+    memcpy(m + 14, net_upg_mine, NET_UPG);
+    send_all(peer[0], m, 14 + NET_UPG);
     fprintf(stderr, "net: connected, waiting for the other players\n");
     for (;;) {
         idle(); pump(50);
         if (take(0, m)) {
             if (m[0] == M_REFUSE) die(m[1] == 2 ? "the host has a different ROM" : "the host refused (version)");
+            if (m[0] == M_PING) { m[0] = M_PONG; send_all(peer[0], m, 5); continue; }
             if (m[0] != M_WELCOME) die("unexpected message");
             net_player = m[1]; net_players = m[2]; net_delay = m[3]; net_teamplayer = m[4];
             net_seat[0] = m[5]; net_seat[1] = m[6]; net_seat[2] = m[7]; net_seat[3] = m[8];
+            memcpy(net_upg, m + 9, 4 * NET_UPG);
             break;
         }
     }
@@ -287,7 +383,7 @@ static void record_hash(long frame, uint32_t h, int player)
 
 static void host_messages(void)
 {
-    uint8_t m[16]; int i;
+    uint8_t m[160]; int i;
     for (i = 1; i < 4; i++)
         while (peer[i] != BADSOCK && take(i, m)) {
             if (m[0] == M_INPUT) {
@@ -300,7 +396,7 @@ static void host_messages(void)
 
 static void client_messages(void)
 {
-    uint8_t m[16];
+    uint8_t m[160];
     while (take(0, m)) {
         if (m[0] == M_FRAME) {
             long f = (long)get32(m + 1); int k = (int)(f % RING);
@@ -411,7 +507,7 @@ int lobby_join_open(const char *host, int port, uint32_t rom_hash)   /* 1 = conn
 /* once a frame. Returns: 0 waiting, 1 GO (joiner), -1 the host refused (rom), -2 connection lost */
 int lobby_poll(void)
 {
-    uint8_t m[16]; int i;
+    uint8_t m[160]; int i;
     if (lobby_host_side) {
         int changed = 0;
         if (lobby_ls != BADSOCK) {

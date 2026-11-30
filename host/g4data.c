@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "g4data.h"
+#include "matdisc.h"
 
 /* ------------------------------------------------------------------ inflate (RFC 1951) */
 typedef struct { const uint8_t *in; size_t n, pos; uint32_t bitbuf; int bitcnt; uint8_t *out; size_t outn, outcap; int err; } inf_t;
@@ -74,7 +75,7 @@ static int inf_codes(inf_t *s, const huff_t *lit, const huff_t *dist)
         }
     }
 }
-static uint8_t *inflate_raw(const uint8_t *in, size_t n, size_t *outn)
+uint8_t *inflate_raw(const uint8_t *in, size_t n, size_t *outn)
 {
     inf_t s; int last;
     memset(&s, 0, sizeof s); s.in = in; s.n = n;
@@ -142,6 +143,8 @@ static unsigned rd16le(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1
 static uint32_t rd32le(const uint8_t *p) { return rd16le(p) | (uint32_t)rd16le(p + 2) << 16; }
 uint8_t *zip_read(const char *zip, const char *name, size_t *size)
 {
+    if (mat_disc_name(zip)) return mat_disc_read(zip, name, size);   /* a Midway Arcade Treasures disc (matdisc.c) */
+    {
     FILE *f = fopen(zip, "rb"); long fsize, start; uint8_t *buf = NULL, *e = NULL, *out = NULL; uint32_t cd_off, cd_size, o; unsigned n, k;
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); fsize = ftell(f);
@@ -179,6 +182,7 @@ uint8_t *zip_read(const char *zip, const char *name, size_t *size)
 fail:
     free(buf); fclose(f);
     return NULL;
+    }
 }
 
 /* ------------------------------------------------------------------ Python's random.Random(seed) */

@@ -7,7 +7,9 @@
      - arcade ROM sets as MAME zips, recognised by the names and CRC32s of their members, read
        from the zip's own directory (nothing is unpacked). A file Gauntlet II needs may sit in
        gauntlet2.zip or, in a "split" MAME set, in its parent gauntlet.zip: each needed file is
-       looked for in every zip found.
+       looked for in every zip found;
+     - Midway Arcade Treasures disc images (.iso/.gcm: GameCube, Xbox, PSP), recognised by what is on
+       them: matdisc.c rebuilds the arcade chips and lists them like a zip (all but the sound board).
    Only file names and checksums are listed here (as MAME's own lists do) -- nothing from the
    games themselves. */
 #include <stdio.h>
@@ -18,6 +20,9 @@
 #include "g4launch.h"
 #include "g4data.h"
 #include "g2run.h"
+#include "nesmusic.h"
+#include "nesrooms.h"
+#include "matdisc.h"
 
 static uint32_t crc_table[256];
 static uint32_t crc32_buf(uint32_t crc, const uint8_t *p, size_t n)
@@ -32,7 +37,8 @@ static uint32_t crc32_buf(uint32_t crc, const uint8_t *p, size_t n)
 }
 
 /* the arcade files the data steps read: name, CRC32, which set needs it
-   (1 Gauntlet = its colours for Gauntlet 4's levels, 2 Gauntlet II = everything else, 3 both) */
+   (1 Gauntlet = its colours for Gauntlet 4's levels, 2 Gauntlet II = everything else, 3 both,
+   4 = Gauntlet II's sound board: only the voice and effects need it) */
 static const struct { const char *name; uint32_t crc; int need; } arcade_files[] = {
     {"136037-112.1b",   0x869330be, 3}, {"136037-114.1mn",  0x29ef9882, 3},
     {"136037-116.2b",   0x11e0ac5b, 3}, {"136037-118.2mn",  0x8bf3b263, 3},
@@ -45,8 +51,8 @@ static const struct { const char *name; uint32_t crc; int need; } arcade_files[]
     {"136043-1106.10b", 0x343c029c, 2}, {"136043-1109.7a",  0x58a0a9a3, 2},
     {"136043-1110.7b",  0x658f0da8, 2}, {"136043-1111.1a",  0x09df6e23, 2},
     {"136043-1113.1l",  0x33cb476e, 2}, {"136043-1115.2a",  0xf71e2503, 2},
-    {"136043-1117.2l",  0x9e30b2e9, 2}, {"136043-1119.16s", 0xdc3591e7, 2},
-    {"136043-1120.16r", 0x5c731006, 2}, {"136043-1121.6a",  0xae301bba, 2},
+    {"136043-1117.2l",  0x9e30b2e9, 2}, {"136043-1119.16s", 0xdc3591e7, 4},
+    {"136043-1120.16r", 0x5c731006, 4}, {"136043-1121.6a",  0xae301bba, 2},
     {"136043-1122.6b",  0xe94aaa8a, 2}, {"136043-1123.1c",  0xe4c98f01, 2},
     {"136043-1124.1p",  0xc4857879, 2}, {"136043-1125.2c",  0xd9c2c2d1, 2},
     {"136043-1126.2p",  0xa32c732a, 2},
@@ -133,10 +139,19 @@ void launch_scan(const char *dir, launch_roms *r)
         if (n[0] == '.') continue;
         snprintf(path, sizeof path, "%s/%s", dir, n);
         if (l > 4 && (!strcmp(n + l - 4, ".zip") || !strcmp(n + l - 4, ".ZIP"))) { zip_members(path, member_cb, r); continue; }
+        if (mat_disc_name(n)) {                            /* Midway Arcade Treasures */
+            mat_disc_members(path, member_cb, r);
+            if (!r->g2_disc[0] && mat_disc_has_g2(path)) snprintf(r->g2_disc, sizeof r->g2_disc, "%.1000s", path);
+            continue;
+        }
         if (l > 4 && (!strcmp(n + l - 4, ".atr") || !strcmp(n + l - 4, ".ATR"))) {   /* Atari Gauntlet maze disks */
             int a = atr_side2_kind(path);
             if (a == 1 && !r->atr_orig[0]) snprintf(r->atr_orig, sizeof r->atr_orig, "%.1000s", path);
             if (a == 2 && !r->atr_dd[0]) snprintf(r->atr_dd, sizeof r->atr_dd, "%.1000s", path);
+            continue;
+        }
+        if (l > 4 && (!strcmp(n + l - 4, ".nes") || !strcmp(n + l - 4, ".NES"))) {   /* the NES Gauntlet */
+            if (!r->nes[0] && nes_is_gauntlet(path)) snprintf(r->nes, sizeof r->nes, "%.1000s", path);
             continue;
         }
         if (l > 4 && (!strcmp(n + l - 4, ".crt") || !strcmp(n + l - 4, ".CRT"))) {   /* C64 Gauntlet cartridge */
@@ -153,11 +168,12 @@ void launch_scan(const char *dir, launch_roms *r)
         }
     }
     closedir(d);
-    r->have_g1 = r->have_g2 = 1;
+    r->have_g1 = r->have_g2 = r->have_g2_snd = 1;
     for (i = 0; i < N_ARCADE; i++) {
         if (!r->arcade_zip[i][0]) {
             if (arcade_files[i].need & 1) r->have_g1 = 0;
             if (arcade_files[i].need & 2) r->have_g2 = 0;
+            if (arcade_files[i].need & 4) r->have_g2_snd = 0;
         }
     }
 }
@@ -191,10 +207,14 @@ int launch_scan_cli(const char *dir)
     n = launch_missing(&r, 2, miss, 32);
     printf("Gauntlet II (arcade): %s\n", n ? "incomplete or not found" : "found");
     for (k = 0; k < n && k < 32; k++) printf("    missing %s\n", miss[k]);
+    n = launch_missing(&r, 4, miss, 32);
+    printf("Gauntlet II sound board (voice, effects): %s\n", !n ? "found" : r.g2_disc[0] ? "not found; recordings on the disc instead" : "not found");
+    printf("Gauntlet from: %s\nGauntlet II from: %s\n", launch_zip_for(&r, "136037-205.10a"), launch_zip_for(&r, "136043-1105.10a"));
     printf("Atari Gauntlet side 2: %s\n", r.atr_orig[0] ? r.atr_orig : "not found");
     printf("Atari Deeper Dungeons: %s\n", r.atr_dd[0] ? r.atr_dd : "not found");
     printf("C64 Deeper Dungeons tape: %s\n", r.tap_dd[0] ? r.tap_dd : "not found");
     printf("C64 Gauntlet cartridge: %s\n", r.crt_orig[0] ? r.crt_orig : "not found");
+    printf("NES Gauntlet: %s\n", r.nes[0] ? r.nes : "not found");
     return 0;
 }
 
@@ -229,6 +249,7 @@ static void cfg_load(const char *base, launch_choice *ch)
         else if (!strcmp(line, "display")) ch->display = !strcmp(v, "fullscreen") ? 1 : !strcmp(v, "borderless") ? 2 : 0;
         else if (!strcmp(line, "aspect")) ch->aspect = !strcmp(v, "square") ? 1 : !strcmp(v, "stretch") ? 2 : !strcmp(v, "sharp") ? 3 : 0;
         else if (!strcmp(line, "pack")) snprintf(ch->pack, sizeof ch->pack, "%s", v);
+        else if (!strcmp(line, "widescreen")) ch->wide = !strcmp(v, "on");
         else if (!strcmp(line, "players")) { ch->players = atoi(v); if (ch->players < 2 || ch->players > 4) ch->players = 2; }
         else if (!strcmp(line, "join")) snprintf(ch->join, sizeof ch->join, "%s", v);
     }
@@ -241,8 +262,8 @@ static void cfg_save(const char *base, const launch_choice *ch)
     if (!(f = fopen(path, "w"))) return;
     fprintf(f, "rom_dir=%s\nmusic_volume=%d\nsfx_volume=%d\nvoice_volume=%d\nplayers=%d\njoin=%s\n", ch->rom_dir,
             ch->vol_music, ch->vol_sfx, ch->vol_voice, ch->players, ch->join);
-    fprintf(f, "resolution=%dx%d\ndisplay=%s\naspect=%s\npack=%s\n", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1],
-            DISPLAY_NAMES[ch->display], ASPECT_KEYS[ch->aspect], ch->pack);
+    fprintf(f, "resolution=%dx%d\ndisplay=%s\naspect=%s\npack=%s\nwidescreen=%s\n", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1],
+            DISPLAY_NAMES[ch->display], ASPECT_KEYS[ch->aspect], ch->pack, ch->wide ? "on" : "off");
     fclose(f);
 }
 static void cfg_defaults(launch_choice *ch, const char *base)
@@ -304,15 +325,16 @@ static void tail(char *out, size_t n, const char *s, int width)   /* a long path
     if (l <= width) snprintf(out, n, "%s", s); else snprintf(out, n, "...%s", s + l - (width - 3));
 }
 enum { M_PLAY, M_HOST, M_JOIN, M_VIDEO, M_AUDIO, M_FOLDER, M_BUILD, M_QUIT,
-       M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_MUSIC, M_SFX, M_VOICE, M_BACK, M_COUNT };
-/* pages: 0 main, 1 Video, 2 Audio -- each a list of the items above, ending with -1 */
-static const int PAGE_ITEMS[3][10] = {
-    {M_PLAY, M_VIDEO, M_AUDIO, M_FOLDER, M_BUILD, M_QUIT, -1},   /* (online play is in the game's own menus) */
-    {M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_BACK, -1},
-    {M_MUSIC, M_SFX, M_VOICE, M_BACK, -1}};
+       M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_MUSIC, M_SFX, M_VOICE, M_BACK, M_CONTROLS, M_WIDE, M_COUNT };
+/* pages: 0 main, 1 Video, 2 Audio, 3 Controls -- each a list of the items above, ending with -1 */
+static const int PAGE_ITEMS[4][10] = {
+    {M_PLAY, M_VIDEO, M_AUDIO, M_CONTROLS, M_FOLDER, M_BUILD, M_QUIT, -1},   /* (online play is in the game's own menus) */
+    {M_RES, M_DISPLAY, M_ASPECT, M_WIDE, M_PACK, M_BACK, -1},
+    {M_MUSIC, M_SFX, M_VOICE, M_BACK, -1},
+    {M_BACK, -1}};
 static const char *ITEM_NAMES[M_COUNT] = {"Play", "Host an online game", "Join an online game", "Video", "Audio", "ROM folder",
     "Build the data files", "Quit", "Resolution", "Display", "Aspect ratio", "Graphics pack", "Music volume", "Effects volume",
-    "Voice volume", "Back"};
+    "Voice volume", "Back", "Controls", "Widescreen"};
 static int page_count(int page) { int n = 0; while (PAGE_ITEMS[page][n] >= 0) n++; return n; }
 /* graphics packs: the folders inside "packs" next to the game */
 static char pack_names[32][128]; static int n_packs;
@@ -331,12 +353,13 @@ static void scan_packs(const char *base)
     closedir(d);
 }
 /* The music is recorded by a second copy of the program running in the background
-   (ghost ROM --frames 0 --extract-music g4_music.bin --progress FILE; about 5 minutes):
+   (ghost ROM --frames 0 --extract-music g4_music.bin --progress FILE --build-upscaled packs/upscaled; it makes the
+   Upscaled graphics pack first, a second or two, then records the music, about 5 minutes):
    the launcher stays usable, shows the track from the progress file, and Esc stops it. */
 static SDL_Process *rec_proc; static char rec_prog[1200]; static int rec_made_speech;
 static int rec_start(const char *base, const char *rom)
 {
-    static char exe[1200], out[1200]; const char *args[10]; SDL_PropertiesID pr; int n = 0;
+    static char exe[1200], out[1200], up[1200]; const char *args[12]; SDL_PropertiesID pr; int n = 0;
 #ifdef _WIN32
     snprintf(exe, sizeof exe, "%sghost.exe", base);
 #else
@@ -346,7 +369,9 @@ static int rec_start(const char *base, const char *rom)
     snprintf(rec_prog, sizeof rec_prog, "%sbuild_progress.txt", base);
     remove(rec_prog);
     args[n++] = exe; args[n++] = rom; args[n++] = "--frames"; args[n++] = "0"; args[n++] = "--extract-music"; args[n++] = out;
-    args[n++] = "--progress"; args[n++] = rec_prog; args[n] = NULL;
+    args[n++] = "--progress"; args[n++] = rec_prog;
+    snprintf(up, sizeof up, "%spacks/upscaled", base);   /* first the Upscaled graphics pack (g4upscale.c; a second or two) */
+    args[n++] = "--build-upscaled"; args[n++] = up; args[n] = NULL;
     pr = SDL_CreateProperties();
     SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
     SDL_SetBooleanProperty(pr, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);   /* no console window */
@@ -366,6 +391,7 @@ static void rec_poll(char *msg, size_t n)              /* while recording: progr
         snprintf(msg, n, "Music recording FAILED.");
         SDL_DestroyProcess(rec_proc); rec_proc = NULL; remove(rec_prog);
     } else if (sscanf(line, "track %d %d", &a, &b) == 2) snprintf(msg, n, "Recording music %d/%d (Esc stops)", a, b);
+    else if (sscanf(line, "pack %d %d", &a, &b) == 2) snprintf(msg, n, "Building the upscaled graphics pack...");
     else snprintf(msg, n, "Recording music... (Esc stops)");
 }
 int launch_run(const char *base, launch_choice *ch)
@@ -420,7 +446,7 @@ int launch_run(const char *base, launch_choice *ch)
         item = PAGE_ITEMS[page][sel];
         if (key == SDLK_UP) sel = (sel + page_count(page) - 1) % page_count(page);
         else if (key == SDLK_DOWN) sel = (sel + 1) % page_count(page);
-        else if (key == SDLK_ESCAPE && page) { sel = page == 1 ? 1 : 2; page = 0; }   /* back to the main page (Video / Audio) */
+        else if (key == SDLK_ESCAPE && page) { sel = page; page = 0; }   /* back to the main page (Video / Audio / Controls) */
         else if (key == SDLK_ESCAPE && rec_proc) { SDL_KillProcess(rec_proc, true); SDL_WaitProcess(rec_proc, true, NULL); SDL_DestroyProcess(rec_proc); rec_proc = NULL; remove(rec_prog); snprintf(msg, sizeof msg, "Music recording stopped."); }
         else if (key == SDLK_ESCAPE) { ch->mode = LAUNCH_QUIT; done = 1; }
         else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
@@ -432,6 +458,7 @@ int launch_run(const char *base, launch_choice *ch)
             if (item == M_RES) ch->res = (ch->res + d + launch_n_resolutions) % launch_n_resolutions;
             if (item == M_DISPLAY) ch->display = (ch->display + d + 3) % 3;
             if (item == M_ASPECT) ch->aspect = (ch->aspect + d + 4) % 4;
+            if (item == M_WIDE) ch->wide = !ch->wide;
             if (item == M_PACK) {                          /* "" (none), then the packs found */
                 int cur = -1, k;
                 for (k = 0; k < n_packs; k++) if (!strcmp(ch->pack, pack_names[k])) cur = k;
@@ -444,12 +471,14 @@ int launch_run(const char *base, launch_choice *ch)
             msg[0] = 0;
             if (item == M_VIDEO) { page = 1; sel = 0; }
             else if (item == M_AUDIO) { page = 2; sel = 0; }
-            else if (item == M_BACK) { sel = page == 1 ? 1 : 2; page = 0; }
-            else if (item == M_RES || item == M_DISPLAY || item == M_ASPECT || item == M_PACK || item == M_MUSIC || item == M_SFX || item == M_VOICE) {
+            else if (item == M_CONTROLS) { page = 3; sel = 0; }
+            else if (item == M_BACK) { sel = page; page = 0; }
+            else if (item == M_RES || item == M_DISPLAY || item == M_ASPECT || item == M_WIDE || item == M_PACK || item == M_MUSIC || item == M_SFX || item == M_VOICE) {
                 /* Enter steps forward, as right does */
                 if (item == M_RES) ch->res = (ch->res + 1) % launch_n_resolutions;
                 if (item == M_DISPLAY) ch->display = (ch->display + 1) % 3;
                 if (item == M_ASPECT) ch->aspect = (ch->aspect + 1) % 4;
+                if (item == M_WIDE) ch->wide = !ch->wide;
                 if (item == M_MUSIC) ch->vol_music = clamp10(ch->vol_music + 1);
                 if (item == M_SFX) ch->vol_sfx = clamp10(ch->vol_sfx + 1);
                 if (item == M_VOICE) ch->vol_voice = clamp10(ch->vol_voice + 1);
@@ -474,12 +503,20 @@ int launch_run(const char *base, launch_choice *ch)
                     if (data_g1_colours(&roms, out)) rec_made_speech = 1; else failed++;
                 }
                 if (roms.have_g2) {                        /* Gauntlet II: narration, pictures, colours */
-                    snprintf(out, sizeof out, "%sg2_speech.bin", base);
-                    if (data_speech(launch_zip_for(&roms, "136043-1120.16r"), launch_zip_for(&roms, "136043-1119.16s"), out)) rec_made_speech = 1; else failed++;
+                    if (roms.have_g2_snd) {                /* the sound board (MAME set or Midway Arcade Origins; not on the MAT discs) */
+                        snprintf(out, sizeof out, "%sg2_speech.bin", base);
+                        if (data_speech(launch_zip_for(&roms, "136043-1120.16r"), launch_zip_for(&roms, "136043-1119.16s"), out)) rec_made_speech = 1; else failed++;
+                        snprintf(out, sizeof out, "%sg2_sfx.bin", base);   /* the sound effects (runs the arcade sound board) */
+                        if (!data_g2_sfx(launch_zip_for(&roms, "136043-1120.16r"), launch_zip_for(&roms, "136043-1119.16s"), out, 74)) failed++;
+                    }
+                    else if (roms.g2_disc[0]) {            /* a MAT2 disc: the board's sounds as recordings */
+                        snprintf(out, sizeof out, "%sg2_speech.bin", base);
+                        if (mat_disc_g2_voice(roms.g2_disc, out)) rec_made_speech = 1; else failed++;
+                        snprintf(out, sizeof out, "%sg2_sfx.bin", base);
+                        if (!mat_disc_g2_sfx(roms.g2_disc, out)) failed++;
+                    }
                     snprintf(out, sizeof out, "%sg2_sprites.bin", base);
                     if (!data_g2_sprites(&roms, out)) failed++;
-                    snprintf(out, sizeof out, "%sg2_sfx.bin", base);   /* the sound effects (runs the arcade sound board) */
-                    if (!data_g2_sfx(launch_zip_for(&roms, "136043-1120.16r"), launch_zip_for(&roms, "136043-1119.16s"), out, 74)) failed++;
                     if (roms.g4_kind == 1) {               /* the level set (checked with Gauntlet 4's own decoder) */
                         snprintf(out, sizeof out, "%sgauntlet2_levels.bin", base);
                         if (!data_g2_levels(&roms, out)) failed++;
@@ -492,9 +529,17 @@ int launch_run(const char *base, launch_choice *ch)
                         if (!data_g2_colours(&roms, lv, out)) failed++;
                     }
                 }
-                if ((roms.atr_dd[0] || roms.tap_dd[0]) && roms.g4_kind == 1) {  /* GAUNTLET III: the Atari 8-bit mazes (Deeper Dungeons + the Atari's own) */
+                if ((roms.atr_dd[0] || roms.tap_dd[0]) && roms.g4_kind == 1) {  /* Deeper Dungeons: the Atari 8-bit mazes (Deeper Dungeons + the Atari's own) */
                     snprintf(out, sizeof out, "%sgauntlet3_levels.bin", base);
                     if (data_g3_levels(&roms, out)) rec_made_speech = 1; else failed++;
+                }
+                if (roms.nes[0] && roms.g4_kind == 1) {      /* GAUNTLET III: the NES quest's rooms */
+                    snprintf(out, sizeof out, "%snes_levels.bin", base);
+                    if (data_nes_levels(roms.nes, roms.g4_path, out)) rec_made_speech = 1; else failed++;
+                }
+                if (roms.nes[0] && roms.g4_kind == 1) {      /* the NES Gauntlet's music: Battle Mode's music shuffle */
+                    snprintf(out, sizeof out, "%snes_music.bin", base);
+                    if (data_nes_music(roms.nes, roms.g4_path, out)) rec_made_speech = 1; else failed++;
                 }
                 if (failed) snprintf(msg, sizeof msg, "Data: FAILED (%d step%s).", failed, failed == 1 ? "" : "s");
                 else if (roms.g4_kind == 1) {              /* then Gauntlet 4's music, in the background */
@@ -506,14 +551,14 @@ int launch_run(const char *base, launch_choice *ch)
             }
             else if (item == M_QUIT) { ch->mode = LAUNCH_QUIT; done = 1; }
         }
-        if (rec_proc) rec_poll(msg, sizeof msg);
+        if (rec_proc) { rec_poll(msg, sizeof msg); if (!rec_proc) scan_packs(base); }   /* (the new Upscaled pack) */
         {   /* draw */
             static const char *g4s[] = {"not found", "found", "August 1993: no", "unknown version"};
             static const char *aspects[4] = {"4:3 (TV)", "square pixels", "stretch", "sharp (whole steps)"};
             static const char *displays[3] = {"window", "fullscreen", "borderless"};
             char line[96], t[64]; int k, row, n = page_count(page);
             SDL_SetRenderDrawColor(ren, 12, 10, 20, 255); SDL_RenderClear(ren);
-            text_at(ren, 2, 1, page == 1 ? "GHOST - VIDEO" : page == 2 ? "GHOST - AUDIO" : "GHOST " GHOST_VERSION " - LAUNCHER", 230, 200, 90);
+            text_at(ren, 2, 1, page == 1 ? "GHOST - VIDEO" : page == 2 ? "GHOST - AUDIO" : page == 3 ? "GHOST - CONTROLS" : "GHOST " GHOST_VERSION " - LAUNCHER", 230, 200, 90);
             for (k = 0, row = 3; k < n; k++, row += 2) {
                 int on = k == sel, it = PAGE_ITEMS[page][k];
                 if (on) { SDL_FRect bar = {8, (float)(row * 8 - 2), 304, 12}; SDL_SetRenderDrawColor(ren, 60, 40, 90, 255); SDL_RenderFillRect(ren, &bar); }
@@ -522,13 +567,14 @@ int launch_run(const char *base, launch_choice *ch)
                 if (it == M_HOST) snprintf(line, sizeof line, "<%d players>", ch->players);
                 if (it == M_JOIN) { tail(t, sizeof t, ch->join[0] ? ch->join : "(type address)", 15); snprintf(line, sizeof line, "%s%s", t, editing && (frame / 20) % 2 ? "_" : ""); }
                 if (it == M_FOLDER) { tail(t, sizeof t, strcmp(ch->rom_dir, ".") && strcmp(ch->rom_dir, "./") ? ch->rom_dir : "(next to game)", 16); snprintf(line, sizeof line, "%s", t); }
-                if (it == M_VIDEO || it == M_AUDIO) snprintf(line, sizeof line, ">");
+                if (it == M_VIDEO || it == M_AUDIO || it == M_CONTROLS) snprintf(line, sizeof line, ">");
                 if (it == M_MUSIC) snprintf(line, sizeof line, "< %2d >%s", ch->vol_music, ch->vol_music ? "" : " off");
                 if (it == M_SFX) snprintf(line, sizeof line, "< %2d >", ch->vol_sfx);
                 if (it == M_VOICE) snprintf(line, sizeof line, "< %2d >", ch->vol_voice);
                 if (it == M_RES) snprintf(line, sizeof line, "< %dx%d >", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1]);
                 if (it == M_DISPLAY) snprintf(line, sizeof line, "< %s >", displays[ch->display]);
                 if (it == M_ASPECT) snprintf(line, sizeof line, "< %s >", aspects[ch->aspect]);
+                if (it == M_WIDE) snprintf(line, sizeof line, "< %s >", ch->wide ? "on (16:9)" : "off");
                 if (it == M_PACK) { tail(t, sizeof t, ch->pack[0] ? ch->pack : (n_packs ? "none" : "none found"), 14); snprintf(line, sizeof line, "< %s >", t); }
                 text_at(ren, page ? 18 : 23, row, line, 150, 200, 255);   /* main page: after the longest name */
             }
@@ -536,24 +582,59 @@ int launch_run(const char *base, launch_choice *ch)
                 SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);
                 SDL_RenderDebugText(ren, 16, 150, "Graphics packs: folders in \"packs\"");
                 SDL_RenderDebugText(ren, 16, 160, "next to the game (see the README).");
+                SDL_RenderDebugText(ren, 16, 176, "Widescreen: a 16:9 picture that shows");
+                SDL_RenderDebugText(ren, 16, 186, "more maze -- once a zoom is bought in");
+                SDL_RenderDebugText(ren, 16, 196, "the SHOP (online: the host's choice).");
+            }
+            if (page == 3) {                               /* the keys (user 2026-11-28: hard to find for player 2) */
+                static const char *ctl[] = {
+                    "           PLAYER 1    PLAYER 2",
+                    " Move      arrow keys  W A S D",
+                    " A button  Z           F",
+                    " B button  X           G",
+                    " C button  C           H",
+                    " Start     Enter       Space",
+                    "",
+                    "Gamepads: the first one plugged in is",
+                    "player 1, the next player 2, and so on",
+                    "(3 and 4: gamepads, with play4.bat).",
+                    " A = X/Square   B = A/Cross",
+                    " C = B/Circle or Y/Triangle",
+                    "",
+                    "To join: press Start. Up/down picks",
+                    "your hero before you confirm. Your",
+                    "colour stays: 1 red, 2 blue, 3 yellow,",
+                    "4 green. Full list: README, part 3."};
+                int y = 44;
+                for (k = 0; k < (int)(sizeof ctl / sizeof ctl[0]); k++, y += ctl[k - 1][0] ? 10 : 5) {
+                    if (k < 6) SDL_SetRenderDrawColor(ren, k ? 220 : 230, k ? 220 : 200, k ? 220 : 90, 255);
+                    else SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);
+                    SDL_RenderDebugText(ren, 8, (float)y, ctl[k]);
+                }
             }
             row = 21;
             if (page == 0) {   /* what was found: every line fits the 38 columns from x 16 */
-                int y = 124;
+                int y = 132;
                 #define LINE(str, ok) do { SDL_SetRenderDrawColor(ren, (ok) == 1 ? 120 : (ok) == 2 ? 255 : 160, (ok) == 1 ? 230 : (ok) == 2 ? 120 : 160, (ok) == 1 ? 120 : (ok) == 2 ? 120 : 160, 255); \
-                                           SDL_RenderDebugText(ren, 16, (float)y, str); y += 9; } while (0)
+                                           SDL_RenderDebugText(ren, 16, (float)y, str); y += 8; } while (0)
                 #define OK(f) (have_file(base, f) ? "ok" : "--")
-                SDL_SetRenderDrawColor(ren, 230, 200, 90, 255); SDL_RenderDebugText(ren, 16, (float)y, "Found in the ROM folder:"); y += 10;
+                SDL_SetRenderDrawColor(ren, 230, 200, 90, 255); SDL_RenderDebugText(ren, 16, (float)y, "Found in the ROM folder:"); y += 8;
                 snprintf(line, sizeof line, " Gauntlet 4:      %s", g4s[roms.g4_kind]); LINE(line, roms.g4_kind == 1 ? 1 : roms.g4_kind ? 2 : 0);
-                snprintf(line, sizeof line, " Gauntlet:        %s", roms.have_g1 ? "found (arcade)" : "not found"); LINE(line, roms.have_g1);
-                snprintf(line, sizeof line, " Gauntlet II:     %s", roms.have_g2 ? "found (arcade)" : "not found"); LINE(line, roms.have_g2);
+                snprintf(line, sizeof line, " Gauntlet:        %s", !roms.have_g1 ? "not found"
+                         : mat_disc_name(launch_zip_for(&roms, "136037-205.10a")) ? "found (disc)" : "found (arcade)"); LINE(line, roms.have_g1);
+                snprintf(line, sizeof line, " Gauntlet II:     %s", !roms.have_g2 ? "not found"
+                         : !roms.have_g2_snd && !roms.g2_disc[0] ? "found, no voice/sfx"
+                         : mat_disc_name(launch_zip_for(&roms, "136043-1105.10a")) ? "found (disc)" : "found (arcade)");
+                LINE(line, roms.have_g2 ? (roms.have_g2_snd || roms.g2_disc[0] ? 1 : 2) : 0);
                 snprintf(line, sizeof line, " Deeper Dungeons: %s%s", roms.atr_dd[0] ? "Atari disk" : roms.tap_dd[0] ? "C64 tape" : "not found",
                          roms.atr_orig[0] ? " +side 2" : roms.crt_orig[0] ? " +C64 cart" : ""); LINE(line, roms.atr_dd[0] || roms.tap_dd[0] ? 1 : 0);
-                y += 4;
-                SDL_SetRenderDrawColor(ren, 230, 200, 90, 255); SDL_RenderDebugText(ren, 16, (float)y, "Data files:"); y += 10;
+                snprintf(line, sizeof line, " NES Gauntlet:    %s", roms.nes[0] ? "found" : "not found"); LINE(line, roms.nes[0] ? 1 : 0);
+                /* (no gap: the last data line, at y 212, must end above the message at 220) */
+                SDL_SetRenderDrawColor(ren, 230, 200, 90, 255); SDL_RenderDebugText(ren, 16, (float)y, "Data files:"); y += 8;
                 snprintf(line, sizeof line, " levels %s   pictures %s   voice %s", OK("gauntlet2_levels.bin"), OK("g2_sprites.bin"), OK("g2_speech.bin")); LINE(line, 0);
                 snprintf(line, sizeof line, " effects %s  attract %s    music %s", OK("g2_sfx.bin"), OK("g2_attract.bin"), OK("g4_music.bin")); LINE(line, 0);
-                snprintf(line, sizeof line, " GAUNTLET III levels %s", OK("gauntlet3_levels.bin")); LINE(line, 0);
+                snprintf(line, sizeof line, " Deeper Dungeons %s  GAUNTLET III %s", OK("gauntlet3_levels.bin"), OK("nes_levels.bin")); LINE(line, 0);
+                snprintf(line, sizeof line, " NES music (Battle Mode) %s", OK("nes_music.bin")); LINE(line, 0);
                 #undef OK
                 #undef LINE
             }

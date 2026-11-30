@@ -149,7 +149,11 @@ void extract_music_start(const char *path)
 /* once per frame, after the frame's sound was handed out; 1 = all done */
 int extract_frame(long frame_no)
 {
-    static int one = -2; static long one_secs;
+    static int one = -2, only = -2; static long one_secs;
+    if (only == -2) {                                      /* test aid: G4EXTRACTONLY=XX records only track XX (normal file) */
+        only = getenv("G4EXTRACTONLY") ? (int)strtol(getenv("G4EXTRACTONLY"), NULL, 16) : -1;
+        if (only >= 0) track = only - 1;
+    }
     if (one == -2) {                                       /* test aid: G4EXTRACTONE=XX G4EXTRACTSECS=n records only
                                                               track XX for n seconds and dumps its write times */
         one = getenv("G4EXTRACTONE") ? (int)strtol(getenv("G4EXTRACTONE"), NULL, 16) : -1;
@@ -171,7 +175,7 @@ int extract_frame(long frame_no)
                                                               attract loop mutes it for its demo) */
     if (phase == 0) {                                      /* stop, let the last notes die away */
         recording = 0;
-        if (++track > LAST_TRACK) { write_file(); return 1; }
+        if (++track > LAST_TRACK || (only >= 0 && track > only)) { write_file(); return 1; }
         {   char t[32]; snprintf(t, sizeof t, "track %d %d", track - FIRST_TRACK + 1, LAST_TRACK - FIRST_TRACK + 1); progress(t); }
         wr8(0xFFF00C, 1);
         wait_frames = 120; phase = 1;

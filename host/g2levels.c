@@ -230,6 +230,22 @@ int data_g2_levels(const launch_roms *r, const char *out_path)
             if (!decode_check(recs[s], reclen[s], raw)) { fprintf(stderr, "level set: maze %d version %d does not decode back\n", i + 1, v); ok = 0; break; }
             exs[s] = (uint8_t *)malloc(2 + 4 * 1024);
             exlen[s] = (size_t)extras(gmap, cyc, rules, m->header[0], dragons[i] >= 0 ? mirror_dragon(dragons[i], v, hwrap) : -1, exs[s]);
+            {   /* the maze's own floor style and floor colour set: row-0 marker cell 13, type 35, aux = colour << 4 |
+                   style -> g4mods draws Gauntlet II's floors (the record keeps the style, but the colour set only as
+                   Gauntlet IV's nearest) */
+                int e = exs[s][0] << 8 | exs[s][1];
+                exs[s][2 + 4 * e] = 0; exs[s][3 + 4 * e] = 13; exs[s][4 + 4 * e] = 35;
+                exs[s][5 + 4 * e] = (uint8_t)((m->header[6] >> 4) << 4 | (m->header[5] >> 4)); e++;
+                exs[s][0] = (uint8_t)(e >> 8); exs[s][1] = (uint8_t)e; exlen[s] = 2 + 4 * (size_t)e;
+            }
+            if ((m->header[5] & 15) >= 6) {                /* a wall style Gauntlet IV lacks (the record says 0): row-0
+                                                           marker cell 12, type 34, aux = wall colour set << 4 | style ->
+                                                           g4mods draws Gauntlet II's own wall pictures (g2walls.c) */
+                int e = exs[s][0] << 8 | exs[s][1];
+                exs[s][2 + 4 * e] = 0; exs[s][3 + 4 * e] = 12; exs[s][4 + 4 * e] = 34;
+                exs[s][5 + 4 * e] = (uint8_t)((m->header[6] & 15) << 4 | (m->header[5] & 15)); e++;
+                exs[s][0] = (uint8_t)(e >> 8); exs[s][1] = (uint8_t)e; exlen[s] = 2 + 4 * (size_t)e;
+            }
         }
     }
     free(g4_mem); g4_mem = saved_mem; free(rom);
@@ -599,5 +615,237 @@ int data_g3_levels(const launch_roms *r, const char *out_path)
     }
     for (k = 0; k < n * 4; k++) { free(recs[k]); free(exs[k]); }
     free(recs); free(exs); free(reclen); free(exlen);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ GAUNTLET III: the NES quest (user, 2026-11-27) */
+/* nes_levels.bin: the NES Gauntlet's rooms (nesrooms.c, from the player's own NES ROM) in the stage order
+   of the five Labyrinths (nesquest.h), in the G4L2 format with one version per maze (no mirroring) and the
+   per-cell extras. The NES uses Gauntlet II's own object numbers (01 stun tile ... 3E transporter; 19 acid
+   blob and 1A super sorcerer confirmed by the user), so each room becomes a Gauntlet II maze and goes through
+   the same conversion as the arcade mazes. NES-only codes: 49 the hero (slot 0 = the start), 47 a fake exit
+   (here an exit too), 11 the alternate exit (removed: user decision), 3F the "?" (a treasure for now), 41-46
+   power-up potions (Gauntlet 4's 26-2B, in that order, a guess), 4B (a treasure); the dragon of room 100
+   (3C, 48, 1B) is left out (the user: the Gauntlet IV dragons are the bosses). Boss chambers are not in the
+   file (the game's own tower tops). The arcade Gauntlet maze of the Vault (stage 90) is decoded from the
+   Gauntlet 4 ROM's arcade level 17 and stored with the stage's look. */
+#include "nesrooms.h"
+#include "nesquest.h"
+static int nq_later(int L, int s, int room)           /* room comes after stage s in Labyrinth L's order */
+{
+    int k;
+    for (k = s + 1; k < nq_labs[L].count; k++) if (nq_labs[L].stage[k].room == room) return 1;
+    return 0;
+}
+static int nes_g2_code(int c)                          /* NES object -> Gauntlet II code (-1 none, 0x100+ G4 code) */
+{
+    /* NES power potions (traced 2026-11-29 in the NES program: 0x40-0x45 set bit (c - 0x40) of the hero's $AC via $B37B;
+       the status screen's icons, bank 62 tiles 0x2D/2E/2C/2B/2A/29): 41 ring = shot power (by icon), 42 arrow = shot speed
+       (per-class shot speed table 0x8B70), 43 flask = magic power (read when a potion is used, 0x9BC2), 44 sword = fight
+       power (monster hit, 0x8169), 45 shield = armor (damage tables 0x9F7E/0x9F2E). Gauntlet 4: 26 magic, 27 shot power,
+       28 shot speed, 29 fight power, 2A armor, 2B speed. 46 is no power-up: $AA bit 0x40 for 2 s (timer $17 += 2) =
+       health drained every frame (~120) -> user 2026-11-29: Gauntlet II's poison (food 0x25 + extras 26, see the caller). */
+    static const int pw[5] = {0x27, 0x28, 0x26, 0x29, 0x2A};
+    if (c >= 0x41 && c <= 0x45) return 0x100 + pw[c - 0x41];
+    if (c == 0x46) return 0x100 + 0x25;
+    switch (c) {
+    case 0x49: case 0x11: case 0x1B: case 0x3C: case 0x48: return -1;
+    case 0x47: return 0x10;
+    case 0x03: return 0x05;                              /* user 2026-11-28: the NES has no pushable walls -> breakable */
+    case 0x3F: case 0x4B: return 0x2E;
+    }
+    return c < 0x40 ? c : -1;
+}
+static void decode_raw(const uint8_t *rec, size_t n, uint8_t *raw)   /* Gauntlet 4's decoder, raw tiles out */
+{
+    M68K cpu; int i; uint8_t save[64];
+    memcpy(g4_mem + 0x0F0000, rec, n); memset(g4_mem + 0x0F0000 + n, 0, 64);
+    memcpy(save, g4_mem + 0x31D2E, 64);
+    for (i = 0; i < 64; i++) g4_mem[0x31D2E + i] = (uint8_t)i;
+    g4_mem[0xFFE838] = g4_mem[0xFFE839] = 0;
+    g4_mem[0xFFFCFC] = 0x00; g4_mem[0xFFFCFD] = 0x0F; g4_mem[0xFFFCFE] = 0x00; g4_mem[0xFFFCFF] = 0x00;
+    memset(&cpu, 0, sizeof cpu); cpu.a[4] = 0xFFE246; cpu.a[7] = 0xFFFD00 - 8;
+    {   void (*fn)(M68K *) = g4_lookup(0x019122); long keep_ticks = g4_ticks;
+        g4_ticks = 0x3FFFFFFFL; if (fn) fn(&cpu); g4_ticks = keep_ticks; }
+    memcpy(g4_mem + 0x31D2E, save, 64);
+    memcpy(raw, g4_mem + 0xFFE246, 1024);
+}
+int data_nes_levels(const char *nes_path, const char *g4_path, const char *out_path)
+{
+    static uint8_t rooms[NES_ROOMS][0x800];
+    uint8_t *rom, *blob, *recs[160], *exs[160]; size_t reclen[160], exlen[160], romn, size, off;
+    int n = 0, L, s, i, k, ok = 1; FILE *f; uint8_t *saved_mem = g4_mem;
+    if (nes_read_rooms(nes_path, rooms) != NES_ROOMS) { fprintf(stderr, "GAUNTLET III: could not read the NES rooms from %s\n", nes_path); return 0; }
+    if (!(f = fopen(g4_path, "rb"))) return 0;
+    fseek(f, 0, SEEK_END); romn = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    rom = (uint8_t *)malloc(romn);
+    if (!rom || fread(rom, 1, romn, f) != romn || romn < 0x100000) { fclose(f); free(rom); return 0; }
+    fclose(f);
+    memcpy(remap, rom + 0x31D2E, 64);
+    remap[0x02] = 0x0B; remap[0x29] = 0x0C; remap[0x3C] = 0x15; remap[0x3D] = 0x16;
+    for (i = 0; i < 256; i++) rawof[i] = -1;
+    for (i = 0; i < 64; i++) if (rawof[remap[i]] < 0) rawof[remap[i]] = i;
+    rawof[0] = 0;
+    g4_mem = (uint8_t *)calloc(1, 0x1000000);
+    memcpy(g4_mem, rom, romn < 0x400000 ? romn : 0x400000);
+    g4_use_translated = 1;
+    for (L = 0; L < 5 && ok; L++) for (s = 0; s < nq_labs[L].count && ok; s++) {
+        const nq_stage_t *st = &nq_labs[L].stage[s];
+        uint8_t gmap[1024], raw[1024], h[8], fake[1024]; int g4over[1024]; uint32_t rules = 0;
+        memset(fake, 0, sizeof fake);
+        if (st->room == NQ_BOSS) continue;
+        for (i = 0; i < 1024; i++) g4over[i] = -1;
+        memset(h, 0, sizeof h);
+        if (st->wall == NQ_INVISIBLE) rules |= 0x800000;     /* Gauntlet II's "all walls invisible" */
+        h[1] = (uint8_t)(rules >> 24); h[2] = (uint8_t)(rules >> 16); h[3] = (uint8_t)(rules >> 8); h[4] = (uint8_t)rules;
+        h[5] = (uint8_t)((st->floor & 15) << 4 | (st->wall == NQ_INVISIBLE ? 0 : st->wall & 15));
+        h[6] = (uint8_t)((st->floor_col & 15) << 4 | (st->wall_col & 15));
+        if (st->room > NQ_G1 && st->room < NQ_BOSS) {    /* an arcade Gauntlet maze from the Gauntlet 4 ROM */
+            int lv = st->room - NQ_G1;
+            uint32_t a = (uint32_t)((rom[0x25DC4 + 4 * (lv - 1)] << 24 | rom[0x25DC5 + 4 * (lv - 1)] << 16 | rom[0x25DC6 + 4 * (lv - 1)] << 8 | rom[0x25DC7 + 4 * (lv - 1)])
+                                    + (uint32_t)(rom[0x4316] << 24 | rom[0x4317] << 16 | rom[0x4318] << 8 | rom[0x4319]));
+            decode_raw(rom + a, 0x1000, raw);
+            for (i = 0; i < 32; i++) raw[i] = (uint8_t)rawof[0x09];
+            memset(gmap, 0, sizeof gmap);
+        } else {
+            const uint8_t *r = rooms[st->room - 1];
+            memset(gmap, 0, sizeof gmap);
+            for (i = 0; i < 1024; i++) {
+                int x = i & 31, y = i >> 5;
+                if (y >= 30 || ((r[0x300 + y * 4 + x / 8] >> (x & 7)) & 1)) gmap[i] = 0x02;
+            }
+            /* Exits (NES bank 1 $8318): 10 -> the next room, 11 -> room (param & 0x7F) + 1, 47 does nothing (a fake:
+               checked in the NES). An 11 is real here when it leads further on in this Labyrinth's order (nq_later);
+               the others: in the VAULT fake exits (user 2026-11-27: "normal exits send the player backward ... flag
+               them as fake"), elsewhere removed (user: no warps). A room left with no real exit keeps its 11s. */
+            int exits = 0, vault = nq_labs[L].box == 4;
+            for (k = 2; k < 0x80; k++) if (r[0x400 + k] == 0x10 || (r[0x400 + k] == 0x11 && nq_later(L, s, (r[0x580 + k] & 0x7F) + 1))) exits++;
+            for (k = 2; k < 0x80; k++) {
+                int c = r[0x400 + k], x = r[0x480 + k] / 8, y = r[0x500 + k] / 8, g;
+                if (!c || y >= 30 || x >= 32) continue;
+                g = nes_g2_code(c);
+                if (c == 0x47) { g = 0x10; fake[y * 32 + x] = 1; }
+                if (c == 0x46) fake[y * 32 + x] = 2;          /* poison (marked below as extras 26) */
+                if (c >= 0x41 && c <= 0x46 && getenv("G4NESPOTLOG")) fprintf(stderr, "NES %02X in %s stage %d at %d,%d\n", c, nq_labs[L].name, nq_labs[L].first + s, x, y);
+                if (c == 0x11) {
+                    if (!exits || nq_later(L, s, (r[0x580 + k] & 0x7F) + 1)) g = 0x10;
+                    else if (vault) { g = 0x10; fake[y * 32 + x] = 1; }
+                }
+                if (getenv("G4NESEXITLOG") && (c == 0x10 || c == 0x11 || c == 0x47))   /* test aid */
+                    fprintf(stderr, "%s room %d: exit %02X at (%d,%d) -> %s\n", nq_labs[L].name, st->room, c, x, y,
+                            fake[y * 32 + x] ? "FAKE" : g == 0x10 ? "real" : "removed");
+                if (g < 0) { gmap[y * 32 + x] = 0x00; continue; }
+                if (g >= 0x100) { gmap[y * 32 + x] = 0x00; g4over[y * 32 + x] = g - 0x100; }
+                else gmap[y * 32 + x] = (uint8_t)g;
+            }
+            for (i = 1; i < 28; i++)                       /* a way through the side edge: the NES room wraps
+                                                           sideways (checked in the NES: left from x 0 comes out at x 31).
+                                                           Only when some row is open at BOTH edges -- column 31 is open in
+                                                           most rooms while column 0 is wall (user 2026-11-27: wrapping on
+                                                           every map, even when not necessary) */
+                if (!(r[0x300 + i * 4] & 0x01) && !(r[0x300 + i * 4 + 3] & 0x80)) { rules |= 0x20; break; }
+            if (getenv("G4NESWRAPLOG")) {                  /* test aid */
+                int a0 = 0, a31 = 0, both = 0;
+                for (i = 1; i < 28; i++) { int o0 = gmap[i*32] != 0x02, o31 = gmap[i*32+31] != 0x02; a0 += o0; a31 += o31; both += o0 && o31; }
+                fprintf(stderr, "room %d wrap %d open0 %d open31 %d both %d\n", st->room, (rules & 0x20) != 0, a0, a31, both);
+            }
+            h[1] = (uint8_t)(rules >> 24); h[2] = (uint8_t)(rules >> 16); h[3] = (uint8_t)(rules >> 8); h[4] = (uint8_t)rules;
+            if (st->room == 96) {                          /* user 2026-11-27: map 96 is a kill screen (no exit
+                                                           at all) -> an exit in the lower-right corner, and to make
+                                                           up for it 30 level-2/3 generators on open floor (a fixed
+                                                           seed: every build the same) */
+                unsigned rs = 96; int placed = 0, tries;
+                gmap[27 * 32 + 31] = 0x10;
+                for (tries = 0; placed < 30 && tries < 20000; tries++) {
+                    int x, y, dx, dy, ok = 1;
+                    rs = rs * 1103515245u + 12345u; x = (int)(rs >> 16) % 32;
+                    rs = rs * 1103515245u + 12345u; y = 1 + (int)(rs >> 16) % 27;
+                    for (dy = -1; dy <= 1 && ok; dy++) for (dx = -1; dx <= 1 && ok; dx++) {
+                        int yy = y + dy, xx = (x + dx) & 31;
+                        if (yy < 1 || yy > 27 || gmap[yy * 32 + xx] != 0x00) ok = 0;   /* open floor all round */
+                    }
+                    if (abs(x - 31) + abs(y - 27) < 4 || (abs(x - 16) < 9 && abs(y - 14) < 9)) ok = 0;   /* not at the exit,
+                                                           not in the middle (the start, its rings) */
+                    if (!ok) continue;
+                    rs = rs * 1103515245u + 12345u;
+                    {   int kind = (int)(rs >> 16) % 5, lvl = 1 + (int)(rs >> 20) % 2;   /* ghost grunt demon lobber
+                                                           sorcerer; level 2 or 3 (0x1C + 3 * kind + level - 1) */
+                        gmap[y * 32 + x] = (uint8_t)(0x1C + 3 * kind + lvl); }
+                    placed++;
+                }
+                if (getenv("G4NESEXITLOG")) fprintf(stderr, "VAULT room 96: exit at (31,27), %d generators\n", placed);
+            }
+            if (getenv("G4NESROOM") && atoi(getenv("G4NESROOM")) == st->room) {   /* test aid: walls + objects of one NES room */
+                int y, k; for (y = 0; y < 30; y++) { fprintf(stderr, "%2d ", y); for (i = 0; i < 32; i++) fputc((r[0x300 + y * 4 + i / 8] >> (i & 7)) & 1 ? '#' : '.', stderr); fputc('\n', stderr); }
+                for (k = 0; k < 0x80; k++) if (r[0x400 + k]) fprintf(stderr, "slot %d code %02X at (%d,%d) px (%d,%d) p %02X\n", k, r[0x400 + k], r[0x480 + k] / 8, r[0x500 + k] / 8, r[0x480 + k], r[0x500 + k], r[0x580 + k]);
+            }
+            {   int x = r[0x480] / 8, y = r[0x500] / 8;  /* the hero (slot 0) = the start */
+                if (y > 0 && y < 30) gmap[y * 32 + x] = 0x0F; }
+            convert_map(gmap, 0, raw);
+            for (i = 32; i < 1024; i++) if (g4over[i] >= 0 && rawof[g4over[i]] >= 0) raw[i] = (uint8_t)rawof[g4over[i]];
+        }
+        if (n >= 160) { ok = 0; break; }
+        recs[n] = (uint8_t *)malloc(14 + 2048); header(h, recs[n]); recs[n][1] = 'n';
+        reclen[n] = 14 + encode(raw, recs[n] + 14);
+        if (!decode_check(recs[n], reclen[n], raw)) { fprintf(stderr, "GAUNTLET III: %s stage %d does not decode back\n", nq_labs[L].name, nq_labs[L].first + s); ok = 0; break; }
+        exs[n] = (uint8_t *)malloc(2 + 4 * 1024);
+        exlen[n] = (size_t)extras(gmap, 0, rules, 0, -1, exs[n]);
+        if (st->room < NQ_G1) {                            /* what a hidden object turns into: NES 04 (secret
+                                                           wall, shot open) and 2F (chest, opened with a key) carry
+                                                           the NES code in their parameter (rooms 12 and 37 hide
+                                                           their exit that way) -> the extras' 4th byte, as a G4 code */
+            const uint8_t *r = rooms[st->room - 1]; int m = exs[n][0] << 8 | exs[n][1], e;
+            for (k = 2; k < 0x80; k++) {
+                int c = r[0x400 + k], p = r[0x580 + k], cell = (r[0x500 + k] / 8) * 32 + r[0x480 + k] / 8, g;
+                if ((c != 0x04 && c != 0x2F) || !p || r[0x500 + k] / 8 >= 30) continue;
+                if (st->room == 98 && c == 0x2F) g = p >= 0x80 ? 0x04 : 0x7F;   /* user 2026-11-27: map 98's real exit
+                                                           (to map 34 on the NES) is in one locked chest -> that chest
+                                                           holds the real exit, every other chest a fake one */
+                else if (p >= 0x80) {                           /* a hidden exit to room (p & 0x7F) + 1, like an 11 */
+                    if (nq_later(L, s, (p & 0x7F) + 1)) g = 0x04;
+                    else if (nq_labs[L].box == 4) g = 0x7F;   /* a fake exit (g4mods: shot_wall / door_touch) */
+                    else continue;
+                } else if (p == 0x3F) g = 0x2A;               /* the "?" (a clue toward the NES vault; map 81's
+                                                           chest): user 2026-11-27 -> an extra armor potion (G4 0x2A =
+                                                           power potion 4, counter +$9E, "EXTRA ARMOR"; potions 0x26..0x2B
+                                                           = magic power, shot power, shot speed, fight power, armor, speed) */
+                else {
+                    g = p == 0x11 ? 0x10 : nes_g2_code(p);
+                    if (g < 0) continue;
+                    g = g >= 0x100 ? g - 0x100 : target_of(g) >= 0 ? target_of(g) : stand_in(g);
+                }
+                for (e = 0; e < m; e++) if ((exs[n][2 + 4 * e] << 8 | exs[n][3 + 4 * e]) == cell) exs[n][5 + 4 * e] = (uint8_t)g;
+            }
+            for (i = 32; i < 1024; i++) if (fake[i]) {      /* fake exits: extras 29 (g4mods exit_touch); poison: 26 */
+                for (e = 0; e < m; e++) if ((exs[n][2 + 4 * e] << 8 | exs[n][3 + 4 * e]) == i) break;
+                if (e == m) { exs[n][2 + 4 * m] = (uint8_t)(i >> 8); exs[n][3 + 4 * m] = (uint8_t)i; exs[n][5 + 4 * m] = 0; m++; }
+                exs[n][4 + 4 * e] = fake[i] == 2 ? 26 : 29;
+            }
+            exs[n][0] = (uint8_t)(m >> 8); exs[n][1] = (uint8_t)m; exlen[n] = 2 + 4 * (size_t)m;
+        }
+        n++;
+    }
+    free(g4_mem); g4_mem = saved_mem; free(rom);
+    if (ok) {
+        size = 8 + 64 + 8 * (size_t)n;
+        for (k = 0; k < n; k++) size += reclen[k] + 1 + exlen[k];
+        blob = (uint8_t *)calloc(1, size);
+        memcpy(blob, "G4L2", 4); blob[4] = (uint8_t)(n >> 8); blob[5] = (uint8_t)n; blob[6] = (uint8_t)n; blob[7] = 1;
+        memcpy(blob + 8, remap, 64);
+        off = 8 + 64 + 8 * (size_t)n;
+        for (k = 0; k < n; k++) {
+            uint8_t *p = blob + 72 + 4 * k; p[0] = (uint8_t)(off >> 24); p[1] = (uint8_t)(off >> 16); p[2] = (uint8_t)(off >> 8); p[3] = (uint8_t)off;
+            memcpy(blob + off, recs[k], reclen[k]); off += reclen[k];
+            if (off & 1) blob[off++] = 0;
+        }
+        for (k = 0; k < n; k++) {
+            uint8_t *p = blob + 72 + 4 * (size_t)n + 4 * k; p[0] = (uint8_t)(off >> 24); p[1] = (uint8_t)(off >> 16); p[2] = (uint8_t)(off >> 8); p[3] = (uint8_t)off;
+            memcpy(blob + off, exs[k], exlen[k]); off += exlen[k];
+        }
+        if (!(f = fopen(out_path, "wb")) || fwrite(blob, 1, off, f) != off) { if (f) fclose(f); ok = 0; }
+        else { fclose(f); fprintf(stderr, "GAUNTLET III: %d NES stages -> %s\n", n, out_path); }
+        free(blob);
+    }
+    for (k = 0; k < n; k++) { free(recs[k]); free(exs[k]); }
     return ok;
 }

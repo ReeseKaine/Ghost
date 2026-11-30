@@ -1,7 +1,7 @@
 /* g4launch.h -- the launcher (see g4launch.c) */
 #ifndef G4LAUNCH_H
 #define G4LAUNCH_H
-#define GHOST_VERSION "0.1.1"          /* shown in the launcher and window titles, and by --version */
+#define GHOST_VERSION "0.2.0"          /* shown in the launcher and window titles, and by --version */
 #include <stdint.h>
 #include <stddef.h>
 typedef struct {
@@ -11,9 +11,12 @@ typedef struct {
     char g4_path[1024];
     char arcade_zip[31][1024];         /* per needed arcade file: the zip holding it ("" = missing) */
     int have_g1, have_g2;              /* every file the Gauntlet / Gauntlet II data needs is there */
+    int have_g2_snd;                   /* Gauntlet II's sound board ROMs (voice, effects; not on the MAT discs) */
+    char g2_disc[1024];                /* a Midway Arcade Treasures 2 disc: the board's sounds as recordings ("" = none) */
     char atr_orig[1024], atr_dd[1024]; /* Atari 8-bit Gauntlet maze disks: its side 2, Deeper Dungeons ("" = none) */
     char tap_dd[1024];                 /* or the C64 Deeper Dungeons tape (side 2, raw .tap) */
     char crt_orig[1024];               /* or the C64 Gauntlet cartridge (.crt): the Atari's own mazes */
+    char nes[1024];                    /* the NES Gauntlet (Tengen, .nes): GAUNTLET III, the NES quest ("" = none) */
 } launch_roms;
 void launch_scan(const char *dir, launch_roms *r);
 const char *launch_zip_for(const launch_roms *r, const char *name);   /* the zip holding a needed file */
@@ -24,6 +27,7 @@ typedef struct {
     int mode, vol_music, vol_sfx, vol_voice, players;
     int res, display, aspect;          /* video: index into launch_resolutions, 0 window 1 fullscreen 2 borderless,
                                           0 4:3 1 square pixels 2 stretch 3 sharp (whole-number scaling) */
+    int wide;                          /* widescreen: a 16:9 picture with a wider play area (needs a bought zoom) */
     char rom_dir[1024], rom[1024], join[256], pack[128];   /* pack: graphics pack folder name, "" none */
 } launch_choice;
 extern const int launch_resolutions[][2]; extern const int launch_n_resolutions;

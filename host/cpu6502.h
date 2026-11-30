@@ -1,7 +1,12 @@
 /* cpu6502.h -- a small 6502 (the port's own, from tools_atari8/a8.c): official opcodes, decimal mode,
    base cycle counts (page-crossing extras not counted). The includer defines rd() and wr().
    Included by one file only (all static). */
-static uint8_t A, X, Y, S = 0xFF, P = 0x24; static uint16_t PC;
+static int last_cyc; static uint8_t A, X, Y, S = 0xFF, P = 0x24; static uint16_t PC;   /* last_cyc: base cycles of the last step */
+#ifdef CPU6502_NO_DECIMAL                               /* the NES 2A03: decimal flag ignored */
+#define DECIMAL_ON 0
+#else
+#define DECIMAL_ON 1
+#endif
 enum { FC = 1, FZ = 2, FI = 4, FD = 8, FB = 16, FU = 32, FV = 64, FN = 128 };
 static uint8_t rd(uint16_t a); static void wr(uint16_t a, uint8_t v);
 static uint16_t rd16(uint16_t a) { return (uint16_t)(rd(a) | rd((uint16_t)(a + 1)) << 8); }
@@ -36,7 +41,7 @@ static uint16_t ea(int mode)
 static void adc(uint8_t v)
 {
     int c = P & FC;
-    if (P & FD) {
+    if (DECIMAL_ON && (P & FD)) {
         int lo = (A & 15) + (v & 15) + c, hi = (A >> 4) + (v >> 4), r;
         if (lo > 9) { lo += 6; hi++; }
         r = (uint8_t)(A + v + c);
@@ -52,7 +57,7 @@ static void adc(uint8_t v)
 }
 static void sbc(uint8_t v)
 {
-    if (P & FD) {
+    if (DECIMAL_ON && (P & FD)) {
         int c = (P & FC) ? 0 : 1, r = A - v - c;
         int lo = (A & 15) - (v & 15) - c, hi = (A >> 4) - (v >> 4);
         P = (uint8_t)((P & ~(FC | FV)) | (r >= 0 ? FC : 0) | (((A ^ v) & (A ^ r) & 0x80) ? FV : 0));
@@ -68,7 +73,7 @@ static void branch(int cond) { int8_t o = (int8_t)rd(PC++); if (cond) PC = (uint
 static int step(void)
 {
     uint8_t op, v; uint16_t a;
-    op = rd(PC++);
+    op = rd(PC++); last_cyc = CYC6502[op];
     switch (op) {
     /* loads/stores */
     case 0xA9: A = rd(ea(0)); nz(A); break; case 0xA5: A = rd(ea(1)); nz(A); break; case 0xB5: A = rd(ea(2)); nz(A); break;

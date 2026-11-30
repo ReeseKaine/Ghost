@@ -237,7 +237,8 @@ static int32_t sfx_sample(void)
     for (k = 0; k < 8; k++) if (fx[k].s) {
         uint32_t i = fx[k].pos >> 16;
         if (i >= fx[k].n) { fx[k].s = NULL; continue; }
-        v += fx[k].s[i] / 2;
+        { uint32_t left = fx[k].n - i;                 /* a short fade at the end (clips cut short end clean) */
+          v += left < 512 ? fx[k].s[i] * (int32_t)left / 1024 : fx[k].s[i] / 2; }
         fx[k].pos += (uint32_t)(((uint64_t)fx[k].rate << 16) / AUDIO_RATE);
     }
     return v;

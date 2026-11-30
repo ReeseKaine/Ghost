@@ -106,6 +106,12 @@ int data_g2_sprites(const launch_roms *r, const char *out_path)
     g2_maze *mz; int n = data_g2_mazes(r, &mz), k, npics = 0; blob_t b = {0, 0, 0}; FILE *f;
     struct { int id, code, wt, ht, colour, maze; } pics[128];
     if (n < 100 || !load_gfx(r)) return 0;
+    if (getenv("G2PICTAB")) {                            /* test aid: the item picture tables by code */
+        const uint8_t *pg = g2_prog(); int c;
+        for (c = 0x10; c < 0x40; c++) fprintf(stderr, "code %02X: pic %04X / %04X%04X colour %02X size %02X\n", c,
+            pg[0x5868C + 2 * c] << 8 | pg[0x5868D + 2 * c], pg[0x5868C + 4 * c] << 8 | pg[0x5868D + 4 * c], pg[0x5868E + 4 * c] << 8 | pg[0x5868F + 4 * c],
+            pg[0x5864C + c], pg[0x5860C + c]);
+    }
 #define PIC(i, c, w, h, col, m) do { pics[npics].id = i; pics[npics].code = c; pics[npics].wt = w; pics[npics].ht = h; pics[npics].colour = col; pics[npics].maze = m; npics++; } while (0)
     PIC(1, 0x2740, 4, 4, 8, 7);
     for (k = 0; k < 8; k++) PIC(2 + k, 0x2100 + 0x10 * k, 4, 4, 8, 7);
@@ -115,6 +121,11 @@ int data_g2_sprites(const launch_roms *r, const char *out_path)
     for (k = 0; k < 8; k++) PIC(40 + k, 0x2280 + 0x10 * k, 4, 4, 8, 7);
     for (k = 0; k < 10; k++) PIC(50 + k, 0x2300 + 9 * k, 3, 3, 1, 3);
     PIC(60, 0x25E4, 3, 3, 1, 3); PIC(61, 0x25ED, 3, 3, 1, 3);
+    {   /* 120-124 the amulets, Gauntlet II codes 37-3B (picture table 0x5868C: 0x26FC 0x24FC 0x23FC 0x2788 0x2784;
+           colour 0x5864C = 1, size 0x5860C = 09 = 2x2 tiles), read from the program's own table */
+        const uint8_t *pg = g2_prog();
+        for (k = 0; k < 5; k++) PIC(120 + k, pg[0x5868C + 2 * (0x37 + k)] << 8 | pg[0x5868D + 2 * (0x37 + k)], 2, 2, 1, 3);
+    }
     {   /* 90-113 the mugger (its own pictures: spawn 0x4DF06 picks animation table $58E1E for a mugger, colour 1;
            3x3 tiles, 3 walking frames 9 tiles apart): id 90 + 3 * direction + frame, directions N NE E SE S SW W NW */
         static const int first[8] = {0x24C6, 0x24AB, 0x2490, 0x2436, 0x2451, 0x2400, 0x2475, 0x241B};
@@ -122,10 +133,60 @@ int data_g2_sprites(const launch_roms *r, const char *out_path)
     }
 #undef PIC
     put(&b, "G2SP", 4);
-    { uint8_t c[2] = {(uint8_t)((npics + 16) >> 8), (uint8_t)(npics + 16)}; put(&b, c, 2); }
+    { uint8_t c[2] = {(uint8_t)((npics + 16 + 28 + 10) >> 8), (uint8_t)(npics + 16 + 28 + 10)}; put(&b, c, 2); }
     for (k = 0; k < npics; k++) { maze_palette(&mz[pics[k].maze - 1], 1); picture(&b, pics[k].id, pics[k].code, pics[k].wt, pics[k].ht, pics[k].colour); }
     maze_palette(&mz[99], 1);                         /* maze 100 has force fields */
     for (k = 0; k < 16; k++) post_picture(&b, 70 + k, k);
+    {   /* 130-156 Gauntlet II's wall blocks for wall styles 6 and up (g2walls.c found how it picks them: playfield
+           tiles 0x73B-0x7A6, 2 x 2 consecutive tiles per wall cell, colour group 0x2F): 16 x 16, the pixel's colour
+           NUMBER in red (green/blue 0), so the game can colour them by the room's wall colour set; 157 = those
+           colours: row = Gauntlet II wall colour set 0-15 (palette loader 0x43486), column = colour number */
+        uint8_t px[16 * 16 * 4], t[64]; int blk, j, x, y, set;
+        maze_palette(&mz[0], 1);
+        for (blk = 0; blk < 27; blk++) {
+            memset(px, 0, sizeof px);
+            for (j = 0; j < 4; j++) {
+                int cx = j & 1, cy = j >> 1;
+                tile(((last_bank * 0x1000) + 0x73B + 4 * blk + j) ^ 0x800, t);
+                for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { uint8_t *o = px + ((cy * 8 + y) * 16 + cx * 8 + x) * 4; o[0] = t[y * 8 + x]; o[3] = 255; }
+            }
+            put_head(&b, 130 + blk, 16, 16); put(&b, px, sizeof px);
+        }
+        memset(px, 0, sizeof px);
+        for (set = 0; set < 16; set++) {
+            uint32_t a[2]; a[0] = g2_rd16(0x904B58); a[1] = (uint32_t)set;
+            g2_call(0x43486, a, 2, 20000000);
+            for (j = 0; j < 16; j++) {
+                const uint8_t *pm = g2_mem() + 0x910000 + 2 * (0x2F * 16 + j); int c[3]; uint8_t *o = px + (set * 16 + j) * 4;
+                irgb((unsigned)pm[0] << 8 | pm[1], c); o[0] = (uint8_t)c[0]; o[1] = (uint8_t)c[1]; o[2] = (uint8_t)c[2]; o[3] = 255;
+            }
+        }
+        put_head(&b, 157, 16, 16); put(&b, px, sizeof px);
+    }
+    {   /* 160-168 Gauntlet II's floors, style 0-8: playfield tiles 0x30 x style + 0x11..0x40 (4 random blocks of 4,
+           then the shadow tiles; g4mods.c floor_tile() has the rule), 64 x 48 = 8 x 6 tiles in tile order, colour
+           NUMBER in red; 169 = the colours: row = floor colour set 0-15 (0x43486's first argument, group 0x28) */
+        static uint8_t fp[64 * 48 * 4]; uint8_t t[64], px[16 * 16 * 4]; int fs, i, x, y, set, j;
+        maze_palette(&mz[0], 1);
+        for (fs = 0; fs < 9; fs++) {
+            memset(fp, 0, sizeof fp);
+            for (i = 0; i < 48; i++) {
+                tile(((last_bank * 0x1000) + 0x30 * fs + 0x11 + i) ^ 0x800, t);
+                for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { uint8_t *o = fp + (((i / 8) * 8 + y) * 64 + (i % 8) * 8 + x) * 4; o[0] = t[y * 8 + x]; o[3] = 255; }
+            }
+            put_head(&b, 160 + fs, 64, 48); put(&b, fp, sizeof fp);
+        }
+        memset(px, 0, sizeof px);
+        for (set = 0; set < 16; set++) {
+            uint32_t a[2]; a[0] = (uint32_t)set; a[1] = g2_rd16(0x904B5A);
+            g2_call(0x43486, a, 2, 20000000);
+            for (j = 0; j < 16; j++) {
+                const uint8_t *pm = g2_mem() + 0x910000 + 2 * (0x28 * 16 + j); int c[3]; uint8_t *o = px + (set * 16 + j) * 4;
+                irgb((unsigned)pm[0] << 8 | pm[1], c); o[0] = (uint8_t)c[0]; o[1] = (uint8_t)c[1]; o[2] = (uint8_t)c[2]; o[3] = 255;
+            }
+        }
+        put_head(&b, 169, 16, 16); put(&b, px, sizeof px);
+    }
     free(mz);
     if (!(f = fopen(out_path, "wb")) || fwrite(b.buf, 1, b.n, f) != b.n) { if (f) fclose(f); free(b.buf); return 0; }
     fclose(f); free(b.buf);

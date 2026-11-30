@@ -20,6 +20,7 @@ int  data_g2_mazes(const launch_roms *r, g2_maze **out);   /* import_gauntlet2.p
 int  data_g2_mazes_json(const launch_roms *r, const char *path);
 int  data_g2_sprites(const launch_roms *r, const char *out_path);              /* g2_sprites.bin; 1 = done */
 int  data_g2_levels(const launch_roms *r, const char *out_path);   /* gauntlet2_levels.bin (needs the G4 ROM too); 1 = done */
+int  data_nes_levels(const char *nes_path, const char *g4_path, const char *out_path);   /* nes_levels.bin: GAUNTLET III (NES quest) */
 int  data_g3_levels(const launch_roms *r, const char *out_path);   /* gauntlet3_levels.bin (Atari disks + G4 ROM); 1 = done */
 int  crt_orig_kind(const char *path);                               /* 1 = a C64 Gauntlet cartridge holding its mazes */
 int  tap_dd_kind(const char *path);                                 /* 1 = the C64 Deeper Dungeons maze tape */
