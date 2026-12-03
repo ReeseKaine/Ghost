@@ -1,4 +1,4 @@
-// ym2151_wrap.cpp -- a C face for ymfm's YM2151 (host/ymfm, BSD 3-Clause), used by g2sfx.c
+// ym2151_wrap.cpp -- a C face for ymfm's YM2151 (host/ymfm, BSD 3-Clause), used by g2sfx.cpp
 #include "ymfm/ymfm_opm.h"
 namespace {
 struct ym_if : ymfm::ymfm_interface {};

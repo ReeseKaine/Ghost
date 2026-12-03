@@ -1,7 +1,10 @@
-/* g4audio.h -- sound for the native host (see g4audio.c) */
+/* g4audio.h -- sound for the native host (see g4audio.cpp) */
 #ifndef G4AUDIO_H
 #define G4AUDIO_H
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 #define AUDIO_RATE 53267                 /* Hz: NTSC YM2612 output rate (master / 1008) */
 void    audio_init(void);
 void    audio_line(void);                /* one scanline of time: Z80, YM2612, PSG */
@@ -32,4 +35,7 @@ extern int audio_gain;
 extern int32_t audio_peak;
 extern long audio_stat[8];
 extern int audio_debug;
+#ifdef __cplusplus
+}
+#endif
 #endif

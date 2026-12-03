@@ -1,8 +1,11 @@
-/* g2run.h -- running the arcade Gauntlet II program on Musashi (see g2run.c) */
+/* g2run.h -- running the arcade Gauntlet II program on Musashi (see g2run.cpp) */
 #ifndef G2RUN_H
 #define G2RUN_H
 #include <stdint.h>
 #include "g4launch.h"
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 typedef struct { int index, bank, calls, length; uint32_t window; uint8_t header[11]; uint8_t map[1024]; } g2_maze;
 int  g2_load(const launch_roms *r);                    /* the program from the zips; 1 = ok */
 int  g2_load_image(const uint8_t *img);                /* any 0x80000-byte program image */
@@ -29,4 +32,7 @@ int  data_g2_attract(const launch_roms *r, const char *out_path, void (*progress
 int  data_g2_dragons_check(const launch_roms *r);
 int  data_g1_colours(const launch_roms *r, const char *colours_path);   /* the Gauntlet 4 part of arcade_colours.txt (writes the file anew) */
 int  data_g2_colours(const launch_roms *r, const char *levels_path, const char *colours_path);   /* lines written, 0 = failed */
+#ifdef __cplusplus
+}
+#endif
 #endif

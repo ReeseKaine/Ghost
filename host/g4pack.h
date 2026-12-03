@@ -1,8 +1,11 @@
-/* g4pack.h -- graphics packs (see g4pack.c) */
+/* g4pack.h -- graphics packs (see g4pack.cpp) */
 #ifndef G4PACK_H
 #define G4PACK_H
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 extern int pack_scale, pack_dumping;
 int  pack_open(const char *base, const char *name);   /* 1 = loaded (pack_scale set) */
 uint32_t pack_key(const uint8_t *pattern, int pal);    /* a tile's fingerprint */
@@ -19,5 +22,8 @@ void pack_dump_shape(int id, int w, int h, const uint8_t *rgba);
 void pack_dump_open(const char *dir);
 void pack_dump(uint32_t key, const uint8_t *pattern, const uint32_t pal_rgb[16]);
 int  pack_has(uint32_t key);                             /* a tile or sprite picture with that key exists */
-int  pack_build_upscaled(const uint8_t *rom, size_t n, const char *dir, const char *progress);   /* g4upscale.c */
+int  pack_build_upscaled(const uint8_t *rom, size_t n, const char *dir, const char *progress);   /* g4upscale.cpp */
+#ifdef __cplusplus
+}
+#endif
 #endif

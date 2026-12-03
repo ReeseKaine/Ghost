@@ -1,6 +1,6 @@
 /* nesquest.h -- GAUNTLET III (the NES quest): the five Labyrinths as the user planned them
-   (levels/gauntlet3/labyrinthN_*.txt, 2026-11-27). Shared by the level-file builder (g2levels.c
-   data_nes_levels) and the game (g4mods.c). Each stage: the NES room (1-104), or NQ_G1 + n for
+   (levels/gauntlet3/labyrinthN_*.txt, 2026-11-27). Shared by the level-file builder (g2levels.cpp
+   data_nes_levels) and the game (g4mods.cpp). Each stage: the NES room (1-104), or NQ_G1 + n for
    arcade Gauntlet maze n (from the Gauntlet 4 ROM), or NQ_BOSS for a Gauntlet IV boss chamber;
    the kind; and the look in Gauntlet II style numbers (wall type, wall colour, floor type, floor
    colour; wall type NQ_INVISIBLE = walls not drawn). The boss room always closes a Labyrinth. */

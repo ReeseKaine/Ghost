@@ -1,10 +1,10 @@
 GHOST -- an unofficial PC port of Gauntlet 4
 =============================================
 
-This folder plays Gauntlet 4 (Sega Mega Drive / Genesis, 1993) from a C translation of the
-original game code. It is not an emulator running the cartridge: the game's own code was
-translated to C, and only the console hardware around it (video, sound chips, controllers)
-is emulated.
+This folder plays Gauntlet 4 (Sega Mega Drive / Genesis, 1993) from a C++ translation of
+the original game code. It is not an emulator running the cartridge: the game's own code
+was translated to C++, and only the console hardware around it (video, sound chips,
+controllers) is emulated.
 
 
 1. WHAT YOU NEED
@@ -20,6 +20,35 @@ Put your ROM in this folder and name it:
   gauntlet4.bin
 
 All the launchers (.bat files) use gauntlet4.bin when it is here.
+
+WHAT'S NEW IN 0.2.1 (fixes from a long playtest):
+  - The map shown is named in small grey letters in the panel's bottom-right corner, e.g.
+    "GII 17" (Gauntlet II maze 17; S = secret room, T = treasure room), "DD 52" (Deeper
+    Dungeons), "G1 30" (Gauntlet, in the full randomizer), "G4 A12" (Gauntlet 4 Arcade /
+    Quest / Battle / Record maze), "GIII 50" (GAUNTLET III).
+  - Zoom: acid puddles, stun tiles, locked chests and the dragon show again when zoomed
+    out; shots appear in the right place; Gauntlet II mazes show their right and bottom
+    walls; generators keep producing when zoomed out (with a safe limit -- a crowded maze
+    could crash an online game); the player no longer vanishes in a crowded maze; the
+    zoom stays out while talking to the merchant, at CAMP and in pause menus.
+  - Much faster when zoomed out (all processor cores are used): the Gauntlet II mazes no
+    longer slow down or crackle.
+  - Health above 32767 (the shop's 50000 health) no longer switches the zoom off.
+  - The title screen, the Tengen intro and the Quest story screens keep their own look
+    with the compact panel / widescreen; the pause menu no longer has tiles showing
+    through it; moving walls in treasure rooms no longer make the screen flash.
+  - Deeper Dungeons: no more garbled floors (some mazes used floor styles Gauntlet 4
+    does not have).
+  - IT is drawn with Gauntlet II's own picture: run "Build the data files" in the
+    launcher once to add it to g2_sprites.bin (an older file shows the old purple orb).
+  - A gamepad switched off and on is found again (also on the launcher screen).
+  - Online: 0.2.1 only plays with 0.2.1 (everyone needs the new ghost.exe).
+
+COMPACT HD STATUS PANEL (new): in the launcher, Video -> Status panel -> compact HD. The
+panel beside the maze is drawn half size in a narrow column, sharp at your window's
+resolution (with a graphics pack, its HD letters), and the space it frees shows more of
+the maze -- for everyone, no shop purchase needed; a bought zoom or widescreen adds to it.
+Online, the host's choice applies to everyone (it changes which monsters are awake).
 
 GRAPHICS PACKS (new): replacement pictures for the game's graphics, at any resolution.
 Choose one in the launcher: Video -> Graphics pack. A pack is a folder inside "packs" next
@@ -83,6 +112,12 @@ to ghost.exe, for example packs\MyPack\, with
   into packs\xbla_hd), and the text uses the XBLA's own HD letters where Gauntlet 4's match.
   Choose it in the launcher: Video -> Graphics pack -> xbla_hd. It is made from your own
   copies: never share or upload it.
+
+TESTING A PACK: HERO TEST. Choose OPTIONS on the MODE SELECT screen, then Hero Test, to
+see the four heroes in all four player colours, with the graphics pack you chose: up/down
+picks the hero, left/right turns them through the 8 facings, A or C steps through WALK,
+SHOOT, FIGHT and SPIN, B or Start goes back. A quick way to check a custom pack's hero
+pictures -- every frame, every facing, every colour -- without playing a level.
 
 ONLINE FROM INSIDE THE GAME (new): after the title, SELECT PLAY offers LOCAL GAME (the usual
 MODE SELECT) or ONLINE: HOST GAME or JOIN GAME.
@@ -361,6 +396,22 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 next to ghost.exe (launcher: Build the data files). Online, everyone
                 needs the same file.
 
+  Options       MODE SELECT has an OPTIONS line for the settings every mode shares:
+                BGM, Language, Controller Test, Sound Test, Hero Test and Screen Test.
+                Each mode's own Options screen keeps only its own settings: Arcade --
+                Credits per Player, Difficulty, Health Per Coin, Reduce Text, Game
+                Type, Start Level; Quest -- Ultimate Challenge; Record -- Start Level.
+                Battle has no Options screen now.
+  Hero Test     OPTIONS -> Hero Test: each hero in the four player colours, walking,
+                shooting, fighting and spinning, in all 8 facings, drawn with your
+                graphics pack (see TESTING A PACK).
+  Screen Test   OPTIONS -> Screen Test: the arcade Gauntlet II's service-mode screen
+                tests. Alpha Test (every letter of the game's font, in both text
+                colours), Color Test (16-step grey, red, green and blue bars) and
+                Convergence Test (a fine grid; left/right changes its colour: white,
+                red, green, blue). A or C: the next test; B or Start: back. Handy for
+                setting up a TV or monitor, and for checking a pack's letters.
+
   Shop          Choose SHOP on the MODE SELECT screen (not online). Record mode earns
                 shop points: when a run ends with ABORT on the results screen after
                 a level, each player gets the score per coin gained in that sitting
@@ -402,11 +453,17 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     as without zoom. With several players on one
                                     computer the highest zoom of the players in the game
                                     is used; online, the host's. Works with graphics
-                                    packs too.
+                                    packs too. In a maze that does not wrap around,
+                                    the view stops at the maze's edge.
                   WIDESCREEN        launcher Video page: Widescreen on gives a 16:9
                                     picture whose play area is wider (more maze to the
                                     left and right, all of it alive) -- once a zoom has
                                     been bought; online, the host's setting is used.
+                ON/OFF: ARCADE ON/OFF and QUEST ON/OFF (under ARCADE MODE and QUEST
+                MODE) list what a player owns. Press a line to switch it ON or OFF.
+                Upgrades with levels (credits, starting health, XP, zoom) step through
+                OFF, then each level you own up to the highest -- e.g. a smaller zoom.
+                Switched-off upgrades stay bought; online, only what is ON is sent.
                 Online, your upgrades come with you: each player's are sent when the
                 game starts, and everyone's game uses them. The shop is not open while
                 online. Points and upgrades are kept in shop.cfg next to ghost.exe
@@ -521,7 +578,7 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 walls, shots that stun or hurt), the treasure room, and the amulets.
                 Gauntlet 4's own sounds stay. make_data.sh makes the file from your
                 gauntlet2.zip.
-                Gauntlet II sound test: Options -> Sound Test has a fourth row, "G II",
+                Gauntlet II sound test: OPTIONS -> Sound Test has a fourth row, "G II",
                 under BGM (with g2_sfx.bin or g2_speech.bin). Its numbers are the
                 arcade's own service-mode sound test: 1-73 effects, 74-213 the voice,
                 with names from G2_SOUND_TEST.txt. Left/right picks, A or C plays.
@@ -541,7 +598,7 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                    game's own order is kept. To see which number plays
                                    where, run music_log.bat: it lists every track the
                                    game starts (also in music_log.txt).
-                Gauntlet 4's tracks (names from the game's own Sound Test, Options ->
+                Gauntlet 4's tracks (names from the game's own Sound Test, OPTIONS ->
                 Sound Test -> BGM, in the same order; "once" = plays once, no loop):
                   g4_00.mp3  Main theme (title screen, once)
                   g4_01.mp3  Treasure Room 1P (once)  \

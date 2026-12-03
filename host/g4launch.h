@@ -1,9 +1,12 @@
-/* g4launch.h -- the launcher (see g4launch.c) */
+/* g4launch.h -- the launcher (see g4launch.cpp) */
 #ifndef G4LAUNCH_H
 #define G4LAUNCH_H
-#define GHOST_VERSION "0.2.0"          /* shown in the launcher and window titles, and by --version */
+#define GHOST_VERSION "0.2.1"          /* shown in the launcher and window titles, and by --version */
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 typedef struct {
     char dir[1024];
     int g4_kind;                       /* 0 none, 1 September 1993, 2 August 1993, 3 other */
@@ -28,6 +31,9 @@ typedef struct {
     int res, display, aspect;          /* video: index into launch_resolutions, 0 window 1 fullscreen 2 borderless,
                                           0 4:3 1 square pixels 2 stretch 3 sharp (whole-number scaling) */
     int wide;                          /* widescreen: a 16:9 picture with a wider play area (needs a bought zoom) */
+    int panel;                         /* status panel: 0 classic, 1 compact HD (narrow, sharp; more maze shown) */
+    int wrap;                          /* screen wrap: 1 = the Gauntlet II random rules' wrapping stays with SEE ENTIRE MAP
+                                          (0: then only mazes that wrap by themselves do; user 2026-12-02) */
     char rom_dir[1024], rom[1024], join[256], pack[128];   /* pack: graphics pack folder name, "" none */
 } launch_choice;
 extern const int launch_resolutions[][2]; extern const int launch_n_resolutions;
@@ -36,4 +42,7 @@ void launch_load_volumes(const char *base, int *music, int *sfx, int *voice);   
 void launch_save_volumes(const char *base, int music, int sfx, int voice);
 void launch_load_join(const char *base, char *out, size_t n);
 void launch_save_join(const char *base, const char *addr);
+#ifdef __cplusplus
+}
+#endif
 #endif

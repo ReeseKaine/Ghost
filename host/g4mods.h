@@ -1,7 +1,10 @@
-/* g4mods.h -- optional extras outside the original game (see g4mods.c); off with --original */
+/* g4mods.h -- optional extras outside the original game (see g4mods.cpp); off with --original */
 #ifndef G4MODS_H
 #define G4MODS_H
 #include "../c/g4_m68k.h"
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 extern int mods_enabled;
 void mods_init(void);                                       /* after the ROM is loaded */
 int  mods_override(uint32_t addr, void (**fn)(M68K *));     /* from the dispatcher hook */
@@ -22,7 +25,7 @@ void mods_after_vblank(long frame);                         /* Gauntlet II featu
 int mods_mugger_box(int *x0, int *y0, const uint8_t **rgba);   /* the mugger's own picture (24x24 RGBA) on screen */
 int mods_poison_boxes(int *xy, int max, const uint8_t **rgba);   /* skull flasks over poisoned food (24x24 RGBA) */
 int mods_tint_boxes(int *box, int max);                     /* super sorcerers: screen boxes x0,y0,x1,y1 to tint */
-uint32_t mods_overlay_px(int wx, int wy, long frame);       /* ... and drawing (0 or 0x1rrggbb) */
+uint32_t mods_overlay_px(int wx, int wy, long frame, int slot);   /* (slot: 0 main thread, 1.. zoom helpers) */       /* ... and drawing (0 or 0x1rrggbb) */
 const char *mods_banner(long frame);
 const uint32_t *mods_g2_attract_frame(int *w, int *h);    /* Gauntlet II attract picture to show instead, or NULL */
 extern int mods_online;                                     /* online: skip the Gauntlet II attract screens */
@@ -32,17 +35,39 @@ int mods_logo_kind(void);                                   /* panel logo: 0 as 
 int mods_lobby_lines(const char **out, int max);   /* the lobby box's lines (0 = none) */
 extern int mods_menu_host_only;
 int mods_take_camp_quit(void);                         /* the CAMP's EXIT TO MENU: the pause loop ends the game */
-extern int camp_opt_shown[4];                         /* Quest CAMP "Options" page open, by player (g4mods.c) */
-void host_volume_step(int kind, int d);               /* 0 music 1 effects 2 voice, saved to launcher.cfg (g4host.c) */
+void mods_quest_quit(M68K *c);                           /* a quit from the pause loop: Quest play names off */
+extern int camp_opt_shown[4];                         /* Quest CAMP "Options" page open, by player (g4mods.cpp) */
+void host_volume_step(int kind, int d);               /* 0 music 1 effects 2 voice, saved to launcher.cfg (g4host.cpp) */
 extern char mods_base[1024];
-extern int mods_floor_on;                              /* Gauntlet II floors (g4mods.c): host_render checks the tile */
+extern int mods_floor_on;                              /* Gauntlet II floors (g4mods.cpp): host_render checks the tile */
 extern uint8_t mods_floor_tiles[256];                  /* bit per VRAM tile: one of Gauntlet IV's floor tiles here */
-uint32_t mods_floor_px(int wx, int wy);                /* its colour | 0x1000000, 0 = leave it */
+uint32_t mods_floor_px(int wx, int wy, int slot);                /* its colour | 0x1000000, 0 = leave it */
 uint16_t host_plane_b_entry(int tx, int ty);           /* g4host */
 void host_plane_a_swap(int lo, int hi, uint16_t entry);    /* g4host */
 int mods_zoom_now(void);
+int mods_layout_zoom(void);                            /* display layout: compact/zoomed shape for the whole game (0 = original) */
+int mods_layout_wide(void);
+const char *mods_map_label(void);
+const int *mods_pic(int slot);
+int mods_played_now(void);                          /* the last pixel's Gauntlet II picture: id, x, y, scale */
+int mods_zoom_edge(int axis);                            /* 16: show column/row 0 again past the maze's end */                       /* e.g. "GII 17", "DD 52 T", "G4 A12" */                            /* display layout: widescreen shape for the whole game */
 int mods_zoom_wide(void);                              /* widescreen applies now (a bought zoom + the setting; online the host's) */
 int host_widescreen(void);                             /* g4host: --widescreen */
+int host_compact_panel(void);
+int host_screen_wrap(void);                            /* g4host: --screen-wrap (launcher Video: Screen wrap) */                          /* g4host: --compact-panel */
+int mods_compact(void);                                /* the compact HD panel applies (online: the host's setting) */
+int mods_view_zoom(void);                              /* while playing: the view's zoom x1000 (1000 = none) when a zoom or
+                                                          the compact panel changes the view, else 0 */
+int mods_zoom_start(int axis, int start, int size); /* zoomed view's start (maze px), held inside a maze that doesn't wrap */
+int mods_view_width(void);                             /* the play view's width at zoom 1: 216 (+52 compact, +78 wide) */
 int mods_zoom_records(uint16_t *rec, int max);         /* ZOOM: active objects' sprite records (y, size, attr, x) */                               /* ZOOM: view size in 1/1000 (1000 = normal) while playing */
-uint16_t host_cram(int i);                             /* g4host */
+uint16_t host_cram(int i);
+uint8_t *host_vram(void);                              /* g4host: VDP memory (HERO VIEWER) */
+int mods_test_colours(uint32_t rgb[64], uint64_t *mask);   /* g4mods: SCREEN TEST colours, nonzero while shown */
+int host_vdp_reg(int r);
+void host_vdp_set(int r, int v);
+int host_vsram(int i);                             /* g4host */
+#ifdef __cplusplus
+}
+#endif
 #endif
