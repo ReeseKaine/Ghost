@@ -17,7 +17,7 @@ writes a zip holding them, which every other Ghost tool accepts in place of the 
 Not on the disc: the sound board ROMs (136037-119/120, 136043-1119/1120) and the PROMs.  Ghost
 only needs the sound ROMs for the Gauntlet II narration (g2_speech.py); everything else works.
 
-Supported images: GameCube, Xbox and PSP .iso (PS2 .chd: ghost's launcher reads those, host/chd.c).
+Supported images: GameCube, Xbox and PSP .iso (PS2 .chd: ghost's launcher reads those, host/chd.cpp).
 Usage: python3 -I mat_extract.py <disc image> <output folder>
        -> writes gauntlet.zip and/or gauntlet2.zip (whichever game the disc has)
 """

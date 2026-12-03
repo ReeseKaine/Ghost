@@ -3,13 +3,13 @@
 lift_missing.py -- find code that generated C refers to but nothing has
 translated, lift it, and repeat until nothing is missing.
 
-Looks in every c/gen/*.c for
+Looks in every c/gen/*.cpp for
   * constant call / jump targets: JSR(c, ret, 0x..), g4_jmp(c, 0x..)
   * call and jump tables (from the instruction comments):
         movea.l $T(pc, dN.w), aN   ... jsr/jmp (aN)
         lea.l $T(pc), aN / lea.l $T.l, aN ; movea.l (aN, dX.w), aN ... jsr/jmp (aN)
     whose entries are read from the ROM while they look like code (max 128)
-and lifts what has no C version yet into c/gen/extra_<n>.c (closure over the
+and lifts what has no C version yet into c/gen/extra_<n>.cpp (closure over the
 whole ROM code area). Reports addresses that cannot be lifted.
 """
 import glob, os, re, subprocess, sys
@@ -21,9 +21,9 @@ ROM = lift.ROM
 DEAD = (0x39E1C, 0x3B400)            # unreferenced old copy of the sound driver
 
 def lifted():
-    s = open(os.path.join(HERE, "c", "g4_dispatch.c")).read()
+    s = open(os.path.join(HERE, "c", "g4_dispatch.cpp")).read()
     out = {int(a, 16) for a in re.findall(r"\{ 0x([0-9A-F]{6}), g4_", s)}
-    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.c")):
+    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.cpp")):
         out |= {int(a, 16) for a in re.findall(r"^/\* ([0-9a-f]{6}) \*/", open(f).read(), re.M)}
     return out
 
@@ -37,14 +37,14 @@ def table(t):
 
 def instruction_starts():
     out = set()
-    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.c")):
+    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.cpp")):
         out |= {int(a, 16) for a in re.findall(r"/\* ([0-9a-f]{6})  ", open(f).read())}
     return out
 
 def candidates():
     found = {}
     starts = instruction_starts()
-    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.c")):
+    for f in glob.glob(os.path.join(HERE, "c", "gen", "*.cpp")):
         src = open(f).read()
         for t in re.findall(r"JSR\(c, [^,]+, 0x([0-9A-F]+)u?\)", src): found.setdefault(int(t, 16), "call")
         for t in re.findall(r"g4_jmp\(c, 0x([0-9A-F]+)\)", src): found.setdefault(int(t, 16), "jump")

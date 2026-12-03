@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 extract_levels.py -- dump every Gauntlet 4 level map, decoded by the C
-translation of the game's own decompressor (c/g4_level.c, verified
+translation of the game's own decompressor (c/g4_level.cpp, verified
 bit-exact against the ROM by c/test_level.py).
 
 Usage: python3 extract_levels.py <rom.bin> <libg4.so> <out_dir>

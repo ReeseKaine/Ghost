@@ -106,7 +106,7 @@ reported what needed fixing. The game itself runs on the translated code from th
 Gauntlet 4, Gauntlet, Gauntlet II and Gauntlet: The Deeper Dungeons belong to their rights
 holders. This project is not affiliated with them and contains no ROM or game data. The
 machine translation of the game's code is not included either: the build generates it from your
-own ROM. The hand-written files in `c/g4_*.c` rewrite a few of the game's routines.
+own ROM. The hand-written files in `c/g4_*.cpp` rewrite a few of the game's routines.
 
 ## License
 

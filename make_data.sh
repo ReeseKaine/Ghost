@@ -15,7 +15,7 @@ OUT=$(realpath -m "${4:-host/win}")
 PY=${PY:-python3}
 mkdir -p "$OUT" levels
 echo "1/9 building the level decoder library"
-gcc -std=c99 -O1 -w -shared -fPIC -o c/libg4.so c/g4_*.c c/gen/*.c c/test_shim.c
+gcc -std=c99 -O1 -w -shared -fPIC -o c/libg4.so c/g4_*.c c/gen/*.c c/test_shim.cpp
 echo "2/9 reading the Gauntlet 4 levels";   $PY -I extract_levels.py "$ROM" c/libg4.so levels >/dev/null
 echo "3/9 reading the Gauntlet mazes";      $PY -I import_arcade.py "$G1" "$ROM" c/libg4.so levels/arcade_g1.json >/dev/null
 echo "4/9 reading the Gauntlet II mazes";   $PY -I import_gauntlet2.py "$G2" levels/arcade_g2.json >/dev/null

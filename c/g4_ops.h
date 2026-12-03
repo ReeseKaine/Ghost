@@ -7,6 +7,9 @@
 #ifndef G4_OPS_H
 #define G4_OPS_H
 #include "g4_m68k.h"
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 
 #define SZM(sz) ((sz) == 1 ? 0xFFu : (sz) == 2 ? 0xFFFFu : 0xFFFFFFFFu)
 #define SZB(sz) ((sz) == 1 ? 0x80u : (sz) == 2 ? 0x8000u : 0x80000000u)
@@ -180,7 +183,7 @@ void g4_trace(M68K *c, uint32_t pc);
 #define G4T(pc) g4_trace(c, (pc))
 #elif defined(G4_TICK)
 /* host build: instructions count down; at zero the host runs a frame (its interrupts arrive
-   between two instructions, as on the CPU) -- see host/g4host.c */
+   between two instructions, as on the CPU) -- see host/g4host.cpp */
 extern long g4_ticks;
 extern uint32_t g4_tick_pc;
 void g4_tick_frame(M68K *c);
@@ -192,4 +195,7 @@ void g4_tick_frame(M68K *c);
 /* jmp to another routine: it returns straight to our caller (no push / pop) */
 void g4_jmp(M68K *c, uint32_t target);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

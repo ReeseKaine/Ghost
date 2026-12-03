@@ -15,6 +15,9 @@
 #ifndef G4_Z80_H
 #define G4_Z80_H
 #include "g4_m68k.h"
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 
 typedef struct {
     uint8_t a, f, b, c, d, e, h, l;          /* main set */
@@ -134,4 +137,7 @@ void g4z80_tick(Z80 *z, uint16_t pc);
 /* the program from z->pc (0 = reset), for z->budget T-states */
 void g4z80_run(Z80 *z);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

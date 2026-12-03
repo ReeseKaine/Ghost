@@ -12,7 +12,7 @@ $910500 + 32 * group) and counts the pixels of each colour: group 0 is the floor
 The colours used are split into 3 brightness bands with equal pixel weight; each band's
 pixel-weighted mean is one shade.
 
-Also writes the text file the native host reads (host/g4host.c, "arcade colours"): one line
+Also writes the text file the native host reads (host/g4host.cpp, "arcade colours"): one line
 per Gauntlet 4 Arcade record (both of its tables: Game Type normal 0x25BC4 and original 0x25DC4)
   <record address, hex> <floor dark r g b> <floor mid> <floor light> <wall dark> <wall mid> <wall light>
 

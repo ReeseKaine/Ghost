@@ -1,5 +1,5 @@
 #!/bin/bash
-# gen_code.sh [--force] [ROM] -- make the translated game code (c/gen/*.c, c/gen_z80/g4_z80.c) from
+# gen_code.sh [--force] [ROM] -- make the translated game code (c/gen/*.cpp, c/gen_z80/g4_z80.cpp) from
 # YOUR OWN Gauntlet 4 ROM. The repositories don't contain it: it is generated here, in about 3 seconds,
 # by the translator in this project (lift*.py, regen_all.sh). host/build.sh, host/build_win.sh and
 # verify.sh run this first; it does nothing when the code is already there (--force: make it again).
@@ -11,7 +11,7 @@
 cd "$(dirname "$0")"
 FORCE=0; [ "$1" = "--force" ] && { FORCE=1; shift; }
 
-have_code() { [ -f c/gen/g4_gen_table.inc ] && [ -f c/gen_z80/g4_z80.c ] && ls c/gen/game_*.c >/dev/null 2>&1; }
+have_code() { [ -f c/gen/g4_gen_table.inc ] && [ -f c/gen_z80/g4_z80.cpp ] && ls c/gen/game_*.cpp >/dev/null 2>&1; }
 if [ $FORCE = 0 ] && have_code; then exit 0; fi
 
 ROM=""
@@ -48,4 +48,4 @@ if ls c/gen/*.failed.txt >/dev/null 2>&1; then
 fi
 have_code || { echo "  the translation made no code: see gen_code.log"; exit 1; }
 rm -f gen_code.log
-echo "gen_code.sh: done ($(ls c/gen/*.c | wc -l) files in c/gen, plus c/gen_z80/g4_z80.c)"
+echo "gen_code.sh: done ($(ls c/gen/*.cpp | wc -l) files in c/gen, plus c/gen_z80/g4_z80.cpp)"

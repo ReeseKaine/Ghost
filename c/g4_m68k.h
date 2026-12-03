@@ -21,7 +21,7 @@
  *   - Calls: CALL() pushes the real return address, as bsr/jsr do. A C
  *     function covers its routine up to (not including) the final rts; the
  *     caller pops the return slot.
- *   - JSR() does the same through the dispatcher (g4_dispatch.c): a routine
+ *   - JSR() does the same through the dispatcher (g4_dispatch.cpp): a routine
  *     that has been translated runs as C; any other target goes to
  *     g4_external(), which the host provides (an emulator core, or a test
  *     script). Callees that return a result in Z set c->z.
@@ -37,6 +37,9 @@
 #define G4_M68K_H
 
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {                       /* (C names: the Python tests and C libraries link to them) */
+#endif
 
 typedef struct {
     uint32_t d[8];      /* D0-D7 */
@@ -53,7 +56,7 @@ extern uint8_t *g4_mem;
 
 #define G4_ADDR(x) ((uint32_t)(x) & 0x00FFFFFFu)
 
-/* Hardware access hooks (see Conventions). Defined in g4_dispatch.c. */
+/* Hardware access hooks (see Conventions). Defined in g4_dispatch.cpp. */
 typedef struct {
     uint32_t (*read)(uint32_t addr, int size);
     void     (*write)(uint32_t addr, uint32_t value, int size);
@@ -102,9 +105,10 @@ static inline uint32_t pop32 (M68K *c)             { uint32_t v = rd32(c->a[7]);
 /* bsr/jsr: push the real return address, run the callee, then the callee's rts */
 #define CALL(c, ret_addr, fn) do { push32((c), (ret_addr)); fn(c); (void)pop32(c); } while (0)
 
-/* Dispatcher (g4_dispatch.c) */
+/* Dispatcher (g4_dispatch.cpp) */
 void g4_jsr(M68K *c, uint32_t ret_addr, uint32_t target);   /* push ret, run target, pop */
 void g4_external(M68K *c, uint32_t target);                 /* host-provided: untranslated code */
+void (*g4_lookup(uint32_t addr))(M68K *);                   /* the C version of the routine at addr (g4_dispatch) */
 extern int g4_use_translated;   /* 0: send every JSR to g4_external (isolated testing) */
 #define JSR(c, ret_addr, target) g4_jsr((c), (ret_addr), (target))
 
@@ -188,7 +192,7 @@ int      g4_pw_decode(M68K *c); /* 0x012C08: password at A0+$17f -> player struc
 void     g4_pwB_encode(M68K *c);/* 0x0183E6: Record mode: player + progress -> 32-char password at A0+$1d3 */
 int      g4_pwB_decode(M68K *c);/* 0x018542: Record mode: password at A0+$1d3 -> player + progress; Z (1 = valid) */
 
-/* Main loop and game setup (g4_main.c) */
+/* Main loop and game setup (g4_main.cpp) */
 void g4_entry(M68K *c);          /* 0x000400: reset: hardware init, then the endless main loop */
 void g4_game_init(M68K *c);      /* 0x000584: power-on defaults */
 void g4_play_level(M68K *c);     /* 0x0008C2: load a level and run it frame by frame until it ends */
@@ -203,13 +207,13 @@ void g4_setup_record(M68K *c);   /* 0x000DD8 */
 void g4_set_flags_e79c(M68K *c); /* 0x000E1C: D0.b -> 22 flag bytes $ffe79c-$ffe7b2 (skips $ffe7ab) */
 void g4_hiscore_init(M68K *c);   /* 0x000EA2: default high-score tables */
 void g4_level_end(M68K *c);      /* 0x000EDC: per-mode handler after each level */
-/* Level data (g4_level.c) */
+/* Level data (g4_level.cpp) */
 void g4_set_level_ptr(M68K *c);  /* 0x0040D8: level number $ffe758 -> record pointer $ffe75c */
 void g4_map_decode(M68K *c);     /* 0x019122: record (pointer at 4(SP)) -> 32x32 map at A4 */
 void g4_map_fill(M68K *c);       /* 0x01930A: D4.w x D0.b at A4+D2.w, D2 += D4 */
 void g4_map_vrun(M68K *c);       /* 0x019324: up to D4.w x D0.b upward from A4+D2.w, D2 += 1 */
 void g4_map_remap(M68K *c);      /* 0x019340: map cells through the mode's 64-byte table */
-/* After-level handlers (g4_levelend.c), table 0xEF6 */
+/* After-level handlers (g4_levelend.cpp), table 0xEF6 */
 void g4_arcade_next(M68K *c);      /* 0x000F06: Arcade: next level, treasure rooms and their bonus */
 void g4_arcade_speed(M68K *c);     /* 0x00118C: D0.w from table 0x11EC by level count */
 void g4_quest_next(M68K *c);       /* 0x0019EC: Quest: stage or hub handler by $ffe842 */
@@ -219,4 +223,7 @@ void g4_quest_tally(M68K *c);      /* 0x001C6E: end-of-stage E.P./gold screen */
 void g4_battle_next(M68K *c);      /* 0x001ED6: next Battle arena */
 void g4_record_next(M68K *c);      /* 0x001F22: Record: 0x186D4, then arcade_next */
 
+#ifdef __cplusplus
+}
+#endif
 #endif

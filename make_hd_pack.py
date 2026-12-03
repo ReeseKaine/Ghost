@@ -200,7 +200,7 @@ for base in range(0, len(rom), 0x2000):
 # (0x1FF64, called from 0x1E094 / 0x1E0D8): floor type F (0-8) = tiles F*48.. (48) from 0x4AD56 with table
 # 0x32950 + F*512 + colour*32; wall type W (0-5) = tiles 432 + W*40.. (38) with table 0x33B50 + W*512 + colour*32.
 # The tables often merge colours (a wall top becomes one flat colour), so the game remembers each slot's cartridge
-# tile and table (g4host.c ftile_hook): these pictures are keyed by the CARTRIDGE tile (CRC32 of its 32 bytes + 0x5A)
+# tile and table (g4host.cpp ftile_hook): these pictures are keyed by the CARTRIDGE tile (CRC32 of its 32 bytes + 0x5A)
 # and hold the cartridge's own colour numbers; the game sends them through the table, then the palette.
 TILES = 0x4AD56
 srcs = set()
@@ -214,7 +214,7 @@ for o in sorted(srcs):
     if not hit and not UPSCALE: continue
     (make(p, *hit[1:], raw=True) if hit else make_up(p, raw=True)).save(os.path.join(out, f"tile_{zlib.crc32(rom[o:o + 32] + bytes([0x5A])):08x}.png"))
     count += 1
-# The text font: Gauntlet 4 copies tiles 0-95 from 0x46D56 straight into VRAM 0x600 on (0x1FF12; g4host.c ptile_hook
+# The text font: Gauntlet 4 copies tiles 0-95 from 0x46D56 straight into VRAM 0x600 on (0x1FF12; g4host.cpp ptile_hook
 # remembers the source). Each is matched against the XBLA's 4x arcade font (alpha360: cell i = arcade character i,
 # values 0-3 = its pens), as the other tiles are, and keyed by its cartridge tile (+0x5A).
 import collections
@@ -260,3 +260,9 @@ print(f"{fonts} font tiles from the XBLA font")
 with open(os.path.join(out, "pack.txt"), "w") as fp:
     fp.write("name = XBLA HD (made from your own copies)\nscale = 4\ncolours = palette\n")
 print(f"{count} tiles written to {out}")
+# The heroes' frames (user 2026-12-02, HERO VIEWER): plain / ambiguous tiles matched through their frame's neighbours,
+# then near-identical tiles (Tengen's 1-pixel edits) from their twins -- the two add-ons next to this script.
+import subprocess
+_here = os.path.dirname(os.path.abspath(__file__))
+subprocess.run([sys.executable, "-I", os.path.join(_here, "hero_plainfill.py"), rom_path, xbla_path, out], check=False)
+subprocess.run([sys.executable, "-I", os.path.join(_here, "hero_nearfill.py"), rom_path, out], check=False)

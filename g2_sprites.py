@@ -100,7 +100,7 @@ pics = ([(1, 0x2740, 4, 4, 8, 7)] + [(2 + k, 0x2100 + 0x10 * k, 4, 4, 8, 7) for 
         # apart), 60 the locked chest (code 0x2F: 0x25E4), 61 the skull flask after it (0x25ED)
         + [(50 + k, 0x2300 + 9 * k, 3, 3, 1, 3) for k in range(10)]
         + [(60, 0x25E4, 3, 3, 1, 3), (61, 0x25ED, 3, 3, 1, 3)]
-        # 90-113 the mugger: id 90 + 3 * direction (N NE E SE S SW W NW) + walking frame (same as g2pics.c)
+        # 90-113 the mugger: id 90 + 3 * direction (N NE E SE S SW W NW) + walking frame (same as g2pics.cpp)
         + [(90 + 3 * d + f, c + 9 * f, 3, 3, 1, 9) for d, c in enumerate((0x24C6, 0x24AB, 0x2490, 0x2436, 0x2451, 0x2400, 0x2475, 0x241B)) for f in range(3)])
 POSTS = 16                                            # 70-85: force-field posts by beam sides
 blob = bytearray(b"G2SP" + struct.pack(">H", len(pics) + POSTS))

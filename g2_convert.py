@@ -20,7 +20,7 @@ given to trap group 2 and 3 (walls 0B/0C, traps 15/16), which the Arcade table l
 Codes come from levels/g2_to_g4_mapping.json; features Gauntlet 4 lacks get the stand-ins in
 STAND_IN until they exist. The first player start (0F) is kept; further ones become floor.
 
-Gauntlet II features the host adds itself (host/g4mods.c) are listed per maze ("extras"):
+Gauntlet II features the host adds itself (host/g4mods.cpp) are listed per maze ("extras"):
 amulets (5 repulsiveness, 6 reflective shots, 7 transportability, 8 super shots, 9 invulnerability),
 cycling walls (10-12: phase 1-3, mazes with rule 0x800), maze rules on row 0 (13 at cell 0: one trap group starts open, rule 0x1000; 16 at cell 1: two groups,
 rule 0x2000; 17 at cell 2: traps open random groups, rule 0x08), 14 secret wall (G2 04: "FIND SECRET
