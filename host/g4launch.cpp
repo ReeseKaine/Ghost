@@ -23,6 +23,7 @@
 #include "nesmusic.h"
 #include "nesrooms.h"
 #include "matdisc.h"
+#include "g4music.h"
 
 static uint32_t crc_table[256];
 static uint32_t crc32_buf(uint32_t crc, const uint8_t *p, size_t n)
@@ -249,10 +250,16 @@ static void cfg_load(const char *base, launch_choice *ch)
         else if (!strcmp(line, "display")) ch->display = !strcmp(v, "fullscreen") ? 1 : !strcmp(v, "borderless") ? 2 : 0;
         else if (!strcmp(line, "aspect")) ch->aspect = !strcmp(v, "square") ? 1 : !strcmp(v, "stretch") ? 2 : !strcmp(v, "sharp") ? 3 : 0;
         else if (!strcmp(line, "pack")) snprintf(ch->pack, sizeof ch->pack, "%s", v);
+        else if (!strcmp(line, "music_set")) snprintf(ch->music_set, sizeof ch->music_set, "%s", v);
         else if (!strcmp(line, "widescreen")) ch->wide = !strcmp(v, "on");
         else if (!strcmp(line, "panel")) ch->panel = !strcmp(v, "compact");
         else if (!strcmp(line, "wrap")) ch->wrap = !strcmp(v, "on");
+        else if (!strcmp(line, "cameras")) ch->split = !strcmp(v, "split");
         else if (!strcmp(line, "players")) { ch->players = atoi(v); if (ch->players < 2 || ch->players > 4) ch->players = 2; }
+        else if (!strcmp(line, "local_players")) ch->teamplayer = atoi(v) == 4;
+        else if (!strcmp(line, "background_gamepads")) ch->pads_bg = strcmp(v, "off") != 0;
+        else if (!strcmp(line, "sound_buffer")) { ch->sound_ms = atoi(v); if (ch->sound_ms < 0 || ch->sound_ms > 300) ch->sound_ms = 0; }
+        else if (!strcmp(line, "online_delay")) { ch->net_delay = atoi(v); if (ch->net_delay < 4 || ch->net_delay > 30) ch->net_delay = 0; }
         else if (!strcmp(line, "join")) snprintf(ch->join, sizeof ch->join, "%s", v);
     }
     fclose(f);
@@ -264,14 +271,17 @@ static void cfg_save(const char *base, const launch_choice *ch)
     if (!(f = fopen(path, "w"))) return;
     fprintf(f, "rom_dir=%s\nmusic_volume=%d\nsfx_volume=%d\nvoice_volume=%d\nplayers=%d\njoin=%s\n", ch->rom_dir,
             ch->vol_music, ch->vol_sfx, ch->vol_voice, ch->players, ch->join);
-    fprintf(f, "resolution=%dx%d\ndisplay=%s\naspect=%s\npack=%s\nwidescreen=%s\npanel=%s\nwrap=%s\n", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1],
-            DISPLAY_NAMES[ch->display], ASPECT_KEYS[ch->aspect], ch->pack, ch->wide ? "on" : "off", ch->panel ? "compact" : "classic", ch->wrap ? "on" : "off");
+    fprintf(f, "resolution=%dx%d\ndisplay=%s\naspect=%s\npack=%s\nwidescreen=%s\npanel=%s\nwrap=%s\ncameras=%s\n", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1],
+            DISPLAY_NAMES[ch->display], ASPECT_KEYS[ch->aspect], ch->pack, ch->wide ? "on" : "off", ch->panel ? "compact" : "classic", ch->wrap ? "on" : "off", ch->split ? "split" : "shared");
+    fprintf(f, "local_players=%d\nsound_buffer=%d\nonline_delay=%d\nbackground_gamepads=%s\n", ch->teamplayer ? 4 : 2, ch->sound_ms, ch->net_delay, ch->pads_bg ? "on" : "off");
+    fprintf(f, "music_set=%s\n", ch->music_set);
     fclose(f);
 }
 static void cfg_defaults(launch_choice *ch, const char *base)
 {
     memset(ch, 0, sizeof *ch);
     ch->vol_music = 7; ch->vol_sfx = 10; ch->vol_voice = 10; ch->players = 2;
+    ch->pads_bg = 1;                                   /* gamepads also work in the background */
     ch->res = 5;                                       /* 1280x960 */
     snprintf(ch->rom_dir, sizeof ch->rom_dir, "%s", base[0] ? base : ".");
 }
@@ -300,6 +310,20 @@ void launch_save_volumes(const char *base, int music, int sfx, int voice)
     ch.vol_music = music; ch.vol_sfx = sfx; ch.vol_voice = voice;
     cfg_save(base, &ch);
 }
+void launch_load_music_set(const char *base, char *out, size_t n)
+{
+    launch_choice ch; cfg_defaults(&ch, base); cfg_load(base, &ch); snprintf(out, n, "%s", ch.music_set);
+}
+void launch_save_music_set(const char *base, const char *set)
+{
+    launch_choice ch; cfg_defaults(&ch, base); cfg_load(base, &ch); snprintf(ch.music_set, sizeof ch.music_set, "%s", set); cfg_save(base, &ch);
+}
+static void step_music_set(const char *base, launch_choice *ch, int d)   /* Original, Music folder, then each set */
+{
+    static char sets[64][128]; int n = music_sets(base, sets, 64), cur = 0, k;
+    for (k = 0; k < n; k++) if (!strcmp(ch->music_set, sets[k])) cur = k;
+    if (n > 0) snprintf(ch->music_set, sizeof ch->music_set, "%s", sets[(cur + d + n) % n]);
+}
 static int have_file(const char *base, const char *name)
 {
     char path[1200]; FILE *f;
@@ -327,16 +351,38 @@ static void tail(char *out, size_t n, const char *s, int width)   /* a long path
     if (l <= width) snprintf(out, n, "%s", s); else snprintf(out, n, "...%s", s + l - (width - 3));
 }
 enum { M_PLAY, M_HOST, M_JOIN, M_VIDEO, M_AUDIO, M_FOLDER, M_BUILD, M_QUIT,
-       M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_MUSIC, M_SFX, M_VOICE, M_BACK, M_CONTROLS, M_WIDE, M_PANEL, M_WRAP, M_COUNT };
-/* pages: 0 main, 1 Video, 2 Audio, 3 Controls -- each a list of the items above, ending with -1 */
-static const int PAGE_ITEMS[4][10] = {
-    {M_PLAY, M_VIDEO, M_AUDIO, M_CONTROLS, M_FOLDER, M_BUILD, M_QUIT, -1},   /* (online play is in the game's own menus) */
-    {M_RES, M_DISPLAY, M_ASPECT, M_WIDE, M_PANEL, M_WRAP, M_PACK, M_BACK, -1},
-    {M_MUSIC, M_SFX, M_VOICE, M_BACK, -1},
-    {M_BACK, -1}};
+       M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_MUSIC, M_SFX, M_VOICE, M_BACK, M_CONTROLS, M_WIDE, M_PANEL, M_WRAP, M_SPLIT,
+       M_TEAM, M_SOUNDBUF, M_TOOLS, M_DELAY, M_MLOG, M_DUMP, M_WAVS, M_PADSBG, M_FLOG, M_MSET, M_COUNT };
+/* pages: 0 main, 1 Video, 2 Audio, 3 Controls, 4 Tools -- each a list of the items above, ending with -1.
+   (User 2026-12-06: "contain all of the processes inside the launcher" -- the old .bat files' jobs are here:
+   play4.bat = Players on this PC, music_log.bat = Log music tracks, dump_tiles.bat = Save tiles for packs,
+   music_to_wav.bat = Music to WAV files; host.bat's --delay = Online delay, G4LATENCY = Sound buffer.) */
+static const int PAGE_ITEMS[5][10] = {
+    {M_PLAY, M_VIDEO, M_AUDIO, M_CONTROLS, M_TOOLS, M_FOLDER, M_BUILD, M_QUIT, -1},   /* (online play is in the game's own menus) */
+    {M_RES, M_DISPLAY, M_ASPECT, M_WIDE, M_PANEL, M_WRAP, M_SPLIT, M_PACK, M_BACK, -1},
+    {M_MUSIC, M_MSET, M_SFX, M_VOICE, M_SOUNDBUF, M_BACK, -1},
+    {M_TEAM, M_PADSBG, M_BACK, -1},
+    {M_DELAY, M_MLOG, M_DUMP, M_FLOG, M_WAVS, M_BACK, -1}};
 static const char *ITEM_NAMES[M_COUNT] = {"Play", "Host an online game", "Join an online game", "Video", "Audio", "ROM folder",
     "Build the data files", "Quit", "Resolution", "Display", "Aspect ratio", "Graphics pack", "Music volume", "Effects volume",
-    "Voice volume", "Back", "Controls", "Widescreen", "Status panel", "Screen wrap"};
+    "Voice volume", "Back", "Controls", "Widescreen", "Status panel", "Screen wrap", "Player cameras",
+    "Players on this PC", "Sound buffer", "Tools", "Online delay", "Log music tracks", "Save tiles for packs", "Music to WAV files",
+    "Pads in background", "Log frame times", "Music set"};
+static const int SOUND_BUFS[] = {0, 60, 80, 100, 120, 160, 200, 250};   /* ms; 0 = automatic */
+static void step_new(launch_choice *ch, int item, int d)   /* left/right/Enter on the Controls / Audio / Tools settings */
+{
+    int k, n = (int)(sizeof SOUND_BUFS / sizeof SOUND_BUFS[0]), cur = 0;
+    if (item == M_TEAM) ch->teamplayer = !ch->teamplayer;
+    if (item == M_PADSBG) ch->pads_bg = !ch->pads_bg;
+    if (item == M_SOUNDBUF) { for (k = 0; k < n; k++) if (SOUND_BUFS[k] == ch->sound_ms) cur = k; ch->sound_ms = SOUND_BUFS[(cur + d + n) % n]; }
+    if (item == M_DELAY) {                               /* automatic, 4 .. 30 frames */
+        int v = ch->net_delay ? ch->net_delay - 3 : 0;   /* 0 auto, 1..27 = 4..30 */
+        v = (v + d + 28) % 28; ch->net_delay = v ? v + 3 : 0;
+    }
+    if (item == M_MLOG) ch->music_log = !ch->music_log;
+    if (item == M_DUMP) ch->dump_tiles = !ch->dump_tiles;
+    if (item == M_FLOG) ch->frame_log = !ch->frame_log;
+}
 static int page_count(int page) { int n = 0; while (PAGE_ITEMS[page][n] >= 0) n++; return n; }
 /* graphics packs: the folders inside "packs" next to the game */
 static char pack_names[32][128]; static int n_packs;
@@ -467,6 +513,9 @@ int launch_run(const char *base, launch_choice *ch)
             if (item == M_WIDE) ch->wide = !ch->wide;
             if (item == M_PANEL) ch->panel = !ch->panel;
             if (item == M_WRAP) ch->wrap = !ch->wrap;
+            if (item == M_SPLIT) ch->split = !ch->split;
+            step_new(ch, item, d);
+            if (item == M_MSET) step_music_set(base, ch, d);
             if (item == M_PACK) {                          /* "" (none), then the packs found */
                 int cur = -1, k;
                 for (k = 0; k < n_packs; k++) if (!strcmp(ch->pack, pack_names[k])) cur = k;
@@ -480,8 +529,17 @@ int launch_run(const char *base, launch_choice *ch)
             if (item == M_VIDEO) { page = 1; sel = 0; }
             else if (item == M_AUDIO) { page = 2; sel = 0; }
             else if (item == M_CONTROLS) { page = 3; sel = 0; }
+            else if (item == M_TOOLS) { page = 4; sel = 0; }
+            else if (item == M_TEAM || item == M_PADSBG || item == M_SOUNDBUF || item == M_DELAY || item == M_MLOG || item == M_DUMP || item == M_FLOG) { step_new(ch, item, 1); cfg_save(base, ch); }
+            else if (item == M_WAVS) {                     /* g4_music.bin -> music_wav\g4_XX.wav (was music_to_wav.bat) */
+                char bin[1200], dir[1200];
+                snprintf(bin, sizeof bin, "%sg4_music.bin", base); snprintf(dir, sizeof dir, "%smusic_wav", base);
+                if (!have_file(base, "g4_music.bin")) snprintf(msg, sizeof msg, "No recorded music yet: use Build the data files first.");
+                else if (rec_proc) snprintf(msg, sizeof msg, "Wait for the music recording to finish.");
+                else { SDL_CreateDirectory(dir); snprintf(msg, sizeof msg, music_to_wav(bin, dir) ? "Could not write the WAV files." : "WAV files built in the music_wav folder."); }
+            }
             else if (item == M_BACK) { sel = page; page = 0; }
-            else if (item == M_RES || item == M_DISPLAY || item == M_ASPECT || item == M_WIDE || item == M_PANEL || item == M_WRAP || item == M_PACK || item == M_MUSIC || item == M_SFX || item == M_VOICE) {
+            else if (item == M_RES || item == M_DISPLAY || item == M_ASPECT || item == M_WIDE || item == M_PANEL || item == M_WRAP || item == M_SPLIT || item == M_PACK || item == M_MUSIC || item == M_SFX || item == M_VOICE || item == M_MSET) {
                 /* Enter steps forward, as right does */
                 if (item == M_RES) ch->res = (ch->res + 1) % launch_n_resolutions;
                 if (item == M_DISPLAY) ch->display = (ch->display + 1) % 3;
@@ -489,9 +547,11 @@ int launch_run(const char *base, launch_choice *ch)
                 if (item == M_WIDE) ch->wide = !ch->wide;
                 if (item == M_PANEL) ch->panel = !ch->panel;
                 if (item == M_WRAP) ch->wrap = !ch->wrap;
+            if (item == M_SPLIT) ch->split = !ch->split;
                 if (item == M_MUSIC) ch->vol_music = clamp10(ch->vol_music + 1);
                 if (item == M_SFX) ch->vol_sfx = clamp10(ch->vol_sfx + 1);
                 if (item == M_VOICE) ch->vol_voice = clamp10(ch->vol_voice + 1);
+                if (item == M_MSET) step_music_set(base, ch, 1);
                 if (item == M_PACK) { int cur = -1, k; for (k = 0; k < n_packs; k++) if (!strcmp(ch->pack, pack_names[k])) cur = k;
                     cur = (cur + 2) % (n_packs + 1) - 1; snprintf(ch->pack, sizeof ch->pack, "%s", cur < 0 ? "" : pack_names[cur]); }
                 cfg_save(base, ch);
@@ -568,18 +628,28 @@ int launch_run(const char *base, launch_choice *ch)
             static const char *displays[3] = {"window", "fullscreen", "borderless"};
             char line[96], t[64]; int k, row, n = page_count(page);
             SDL_SetRenderDrawColor(ren, 12, 10, 20, 255); SDL_RenderClear(ren);
-            text_at(ren, 2, 1, page == 1 ? "GHOST - VIDEO" : page == 2 ? "GHOST - AUDIO" : page == 3 ? "GHOST - CONTROLS" : "GHOST " GHOST_VERSION " - LAUNCHER", 230, 200, 90);
+            text_at(ren, 2, 1, page == 1 ? "GHOST - VIDEO" : page == 2 ? "GHOST - AUDIO" : page == 3 ? "GHOST - CONTROLS" : page == 4 ? "GHOST - TOOLS" : "GHOST " GHOST_VERSION " - LAUNCHER", 230, 200, 90);
             for (k = 0, row = 3; k < n; k++, row += 2) {
                 int on = k == sel, it = PAGE_ITEMS[page][k];
-                if (on) { SDL_FRect bar = {8, (float)(row * 8 - 2), 304, 12}; SDL_SetRenderDrawColor(ren, 60, 40, 90, 255); SDL_RenderFillRect(ren, &bar); }
-                text_at(ren, 2, row, ITEM_NAMES[it], on ? 255 : 200, on ? 255 : 200, on ? 255 : 200);
+                int py = page ? row * 8 : 22 + 13 * k;     /* (main page: 8 items, closer together, above "Found") */
+                if (on) { SDL_FRect bar = {8, (float)(py - 2), 304, 12}; SDL_SetRenderDrawColor(ren, 60, 40, 90, 255); SDL_RenderFillRect(ren, &bar); }
+                SDL_SetRenderDrawColor(ren, on ? 255 : 200, on ? 255 : 200, on ? 255 : 200, 255); SDL_RenderDebugText(ren, 16, (float)py, ITEM_NAMES[it]);
                 line[0] = 0;
                 if (it == M_HOST) snprintf(line, sizeof line, "<%d players>", ch->players);
                 if (it == M_JOIN) { tail(t, sizeof t, ch->join[0] ? ch->join : "(type address)", 15); snprintf(line, sizeof line, "%s%s", t, editing && (frame / 20) % 2 ? "_" : ""); }
                 if (it == M_FOLDER) { tail(t, sizeof t, strcmp(ch->rom_dir, ".") && strcmp(ch->rom_dir, "./") ? ch->rom_dir : "(next to game)", 16); snprintf(line, sizeof line, "%s", t); }
-                if (it == M_VIDEO || it == M_AUDIO || it == M_CONTROLS) snprintf(line, sizeof line, ">");
+                if (it == M_VIDEO || it == M_AUDIO || it == M_CONTROLS || it == M_TOOLS) snprintf(line, sizeof line, ">");
+                if (it == M_TEAM) snprintf(line, sizeof line, "< %s >", ch->teamplayer ? "4 (adapter)" : "2");
+                if (it == M_PADSBG) snprintf(line, sizeof line, "< %s >", ch->pads_bg ? "on" : "off");
+                if (it == M_SOUNDBUF) { if (ch->sound_ms) snprintf(line, sizeof line, "< %d ms >", ch->sound_ms); else snprintf(line, sizeof line, "< automatic >"); }
+                if (it == M_DELAY) { if (ch->net_delay) snprintf(line, sizeof line, "< %d frames >", ch->net_delay); else snprintf(line, sizeof line, "< automatic >"); }
+                if (it == M_MLOG) snprintf(line, sizeof line, "< %s >", ch->music_log ? "on" : "off");
+                if (it == M_DUMP) snprintf(line, sizeof line, "< %s >", ch->dump_tiles ? "on" : "off");
+                if (it == M_FLOG) snprintf(line, sizeof line, "< %s >", ch->frame_log ? "on" : "off");
+                if (it == M_WAVS) snprintf(line, sizeof line, "%s", have_file(base, "g4_music.bin") ? "Enter" : "(no music yet)");
                 if (it == M_MUSIC) snprintf(line, sizeof line, "< %2d >%s", ch->vol_music, ch->vol_music ? "" : " off");
                 if (it == M_SFX) snprintf(line, sizeof line, "< %2d >", ch->vol_sfx);
+                if (it == M_MSET) { tail(t, sizeof t, music_set_label(ch->music_set), 14); snprintf(line, sizeof line, "< %s >", t); }
                 if (it == M_VOICE) snprintf(line, sizeof line, "< %2d >", ch->vol_voice);
                 if (it == M_RES) snprintf(line, sizeof line, "< %dx%d >", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1]);
                 if (it == M_DISPLAY) snprintf(line, sizeof line, "< %s >", displays[ch->display]);
@@ -587,20 +657,45 @@ int launch_run(const char *base, launch_choice *ch)
                 if (it == M_WIDE) snprintf(line, sizeof line, "< %s >", ch->wide ? "on (16:9)" : "off");
                 if (it == M_PANEL) snprintf(line, sizeof line, "< %s >", ch->panel ? "compact HD" : "classic");
                 if (it == M_WRAP) snprintf(line, sizeof line, "< %s >", ch->wrap ? "on" : "off at full zoom");
+                if (it == M_SPLIT) snprintf(line, sizeof line, "< %s >", ch->split ? "one per hero" : "shared");
                 if (it == M_PACK) { tail(t, sizeof t, ch->pack[0] ? ch->pack : (n_packs ? "none" : "none found"), 14); snprintf(line, sizeof line, "< %s >", t); }
-                text_at(ren, page ? 18 : 23, row, line, 150, 200, 255);   /* main page: after the longest name */
+                SDL_SetRenderDrawColor(ren, 150, 200, 255, 255); SDL_RenderDebugText(ren, (float)(8 * (page == 3 ? 21 : page == 1 || page == 2 ? 18 : 23)), (float)py, line);   /* main page: after the longest name */
             }
             if (page == 1) {                               /* what the choices mean */
                 SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);
-                SDL_RenderDebugText(ren, 16, 148, "Graphics packs: folders in \"packs\"");
-                SDL_RenderDebugText(ren, 16, 158, "next to the game (see the README).");
-                SDL_RenderDebugText(ren, 16, 170, "Widescreen: a 16:9 picture that shows");
-                SDL_RenderDebugText(ren, 16, 180, "more maze -- once a zoom is bought in");
-                SDL_RenderDebugText(ren, 16, 190, "the SHOP (online: the host's choice).");
-                SDL_RenderDebugText(ren, 16, 202, "Status panel: compact HD = a narrow,");
-                SDL_RenderDebugText(ren, 16, 212, "sharp panel and more maze in view.");
-                SDL_RenderDebugText(ren, 16, 223, "Screen wrap off: with SEE ENTIRE MAP");
-                SDL_RenderDebugText(ren, 16, 232, "only mazes that need it wrap.");
+                static const char *help[] = {
+                    "Packs: folders in \"packs\" (README).",
+                    "Widescreen: 16:9, more maze -- once",
+                    "a zoom is bought in the SHOP.",
+                    "Compact panel: sharp, more maze shown.",
+                    "Screen wrap off: SEE ENTIRE MAP wraps",
+                    "only mazes that need it.",
+                    "Player cameras: split screen; online,",
+                    "each player sees their own hero." };
+                int h;
+                for (h = 0; h < 8; h++) SDL_RenderDebugText(ren, 16, (float)(165 + 9 * h), help[h]);
+            }
+            if (page == 2 || page == 4) {                  /* what the choices mean */
+                static const char *help2[] = {
+                    "Music set: a folder of MP3s inside",
+                    "\"music\" (README). A song it lacks",
+                    "plays the game's own.",
+                    "Sound buffer: raise it (120 ms or",
+                    "more) if the sound crackles or",
+                    "stutters on a slow or busy PC.", 0 };
+                static const char *help4[] = {
+                    "Online delay: for HOSTing. Raise it",
+                    "only if online play is jerky.",
+                    "Log music tracks: music_log.txt says",
+                    "which track plays where (for MP3s).",
+                    "Save tiles for packs: pictures shown",
+                    "go to tiles_dump (your own use only).",
+                    "Log frame times: frame_log.txt, to",
+                    "find slowdowns. (Next Play only.)",
+                    "Music to WAV files: music_wav folder.", 0 };
+                const char *const *h = page == 2 ? help2 : help4; int y = 120;
+                SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);
+                for (; *h; h++, y += 9) SDL_RenderDebugText(ren, 16, (float)y, *h);
             }
             if (page == 3) {                               /* the keys (user 2026-11-28: hard to find for player 2) */
                 static const char *ctl[] = {
@@ -613,7 +708,7 @@ int launch_run(const char *base, launch_choice *ch)
                     "",
                     "Gamepads: the first one plugged in is",
                     "player 1, the next player 2, and so on",
-                    "(3 and 4: gamepads, with play4.bat).",
+                    "(3 and 4: Players on this PC = 4).",
                     " A = X/Square   B = A/Cross",
                     " C = B/Circle or Y/Triangle",
                     "",
@@ -621,7 +716,7 @@ int launch_run(const char *base, launch_choice *ch)
                     "your hero before you confirm. Your",
                     "colour stays: 1 red, 2 blue, 3 yellow,",
                     "4 green. Full list: README, part 3."};
-                int y = 44;
+                int y = 70;                            /* (below the 3 items) */
                 for (k = 0; k < (int)(sizeof ctl / sizeof ctl[0]); k++, y += ctl[k - 1][0] ? 10 : 5) {
                     if (k < 6) SDL_SetRenderDrawColor(ren, k ? 220 : 230, k ? 220 : 200, k ? 220 : 90, 255);
                     else SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);

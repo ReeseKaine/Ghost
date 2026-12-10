@@ -118,11 +118,52 @@ int data_g2_walls_probe(const launch_roms *r)
                 fprintf(stderr, "%c%03X ", mz[0].map[y * 32 + x] == 2 ? '#' : ' ', w & 0xFFF); } fprintf(stderr, "\n"); }
         }
         if (s == 6 && getenv("G2WALL6C")) { int o2, b2; for (o2 = 0; o2 < 16; o2++) { fprintf(stderr, "orth %X:", o2); for (b2 = 0; b2 < 32; b2++) if (cnt[o2][b2]) fprintf(stderr, " %03X x%ld", 0x73B + 4 * b2, cnt[o2][b2]); fprintf(stderr, "\n"); } }
+        if (getenv("G2WALLTAB") && s < 6) for (mask = 0; mask < 256; mask++) if (have[mask])   /* test aid: the whole table */
+            fprintf(stderr, "tab %d %02X %04X %04X %04X %04X\n", s, mask, seen[mask][0], seen[mask][1], seen[mask][2], seen[mask][3]);
         fprintf(stderr, "style %2d: %d wall cells, %d neighbour patterns, %d inconsistent;", s, cells, masks, conf);
         for (mask = 0; mask < 256 && mask < 0x100; mask++) if (have[mask] && (mask == 0 || mask == 0xFF || mask == 0x5A))
             fprintf(stderr, " [%02X] %04X %04X %04X %04X", mask, seen[mask][0], seen[mask][1], seen[mask][2], seen[mask][3]);
         fprintf(stderr, "\n");
     }
     free(mz);
+    return 1;
+}
+
+/* The wall pictures for Gauntlet II's wall styles 0-5 (user 2026-12-04: Gauntlet II's own walls instead of Gauntlet IV's
+   nearest style). Each wall cell is 2 x 2 tiles chosen by its 8 neighbours (NW N NE W E SW S SE = bits 0-7) -- where every
+   wall kind but the moveable wall counts (Gauntlet II codes 2, 4-9): with that, all 18,355 wall cells of the 117 mazes
+   agree, 247 of the 256 patterns occur. tab[style][mask][quarter] = the playfield word (0 = the pattern never occurs;
+   the caller fills those in). Returns 1 when every style ran. */
+int g2_wall_tables(const g2_maze *mz, int n, uint16_t tab[6][256][4])
+{
+    int s, m;
+    memset(tab, 0, sizeof(uint16_t) * 6 * 256 * 4);
+    for (s = 0; s < 6; s++) {
+        force_style = s;
+        for (m = 0; m < n; m++) {
+            uint8_t *M; uint32_t a[1]; int x, y;
+            g2_reset(mz[m].bank); g2_unhook_all(); g2_hook(0x44B92, style_hook);
+            a[0] = mz[m].window;
+            if (!g2_call(0x44AC2, a, 1, 50000000L)) return 0;
+            M = g2_mem_w();
+            for (y = 1; y < 31; y++) for (x = 1; x < 31; x++) {
+                int k, dx, dy, mask = 0, c;
+                if (mz[m].map[y * 32 + x] != 2) continue;
+                k = 0;
+                for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    c = mz[m].map[(y + dy) * 32 + (x + dx)];
+                    if (c == 2 || (c >= 4 && c <= 9)) mask |= 1 << k;
+                    k++;
+                }
+                for (k = 0; k < 4; k++) {
+                    int col = 2 * x + (k & 1), row = 2 * y + (k >> 1);
+                    tab[s][mask][k] = (uint16_t)(M[0x900000 + 2 * (col * 64 + row)] << 8 | M[0x900001 + 2 * (col * 64 + row)]);
+                }
+            }
+        }
+    }
+    force_style = 0;
+    g2_unhook_all();
     return 1;
 }

@@ -101,6 +101,7 @@ static void post_picture(blob_t *b, int id, int k)    /* force-field post k: tab
     }
     put_head(b, id, 16, 16); put(b, px, sizeof px);
 }
+int g2_wall_tables(const g2_maze *mz, int n, uint16_t tab[6][256][4]);   /* g2walls.cpp */
 int data_g2_sprites(const launch_roms *r, const char *out_path)
 {
     g2_maze *mz; int n = data_g2_mazes(r, &mz), k, npics = 0; blob_t b = {0, 0, 0}; FILE *f;
@@ -135,7 +136,7 @@ int data_g2_sprites(const launch_roms *r, const char *out_path)
     }
 #undef PIC
     put(&b, "G2SP", 4);
-    { uint8_t c[2] = {(uint8_t)((npics + 16 + 28 + 10) >> 8), (uint8_t)(npics + 16 + 28 + 10)}; put(&b, c, 2); }
+    { uint8_t c[2] = {(uint8_t)((npics + 16 + 28 + 10 + 12) >> 8), (uint8_t)(npics + 16 + 28 + 10 + 12)}; put(&b, c, 2); }
     for (k = 0; k < npics; k++) { maze_palette(&mz[pics[k].maze - 1], 1); picture(&b, pics[k].id, pics[k].code, pics[k].wt, pics[k].ht, pics[k].colour); }
     maze_palette(&mz[99], 1);                         /* maze 100 has force fields */
     for (k = 0; k < 16; k++) post_picture(&b, 70 + k, k);
@@ -188,6 +189,41 @@ int data_g2_sprites(const launch_roms *r, const char *out_path)
             }
         }
         put_head(&b, 169, 16, 16); put(&b, px, sizeof px);
+    }
+    {   /* 180-185 Gauntlet II's walls for wall styles 0-5 (g2walls.cpp g2_wall_tables: 2 x 2 tiles by the 8 neighbours):
+           a sheet of the style's distinct tiles, 16 a row, colour NUMBER in red (colours: 157, as the blocks);
+           186-191 its table, 1024 entries (64 x 16) in order quarter * 256 + mask: red + green * 256 = the tile's place in the sheet. Patterns no maze has
+           (9 of 256) take the nearest one that occurs (fewest neighbours different, straight ones counting double). */
+        static uint16_t tab[6][256][4]; static uint8_t sheet[128 * 160 * 4], tp[256 * 4 * 4]; uint8_t t[64];
+        int st, mk, q, i, x, y;
+        if (!g2_wall_tables(mz, n, tab)) { fprintf(stderr, "walls: Gauntlet II's set-up failed\n"); free(mz); free(b.buf); return 0; }
+        maze_palette(&mz[0], 1);
+        for (st = 0; st < 6; st++) {
+            uint16_t list[640]; int nl = 0, rows;
+            for (mk = 0; mk < 256; mk++) if (!tab[st][mk][0]) {   /* a pattern no maze has */
+                int best = -1, bd = 99, o;
+                for (o = 0; o < 256; o++) if (tab[st][o][0]) {
+                    int d = 0, bit; for (bit = 0; bit < 8; bit++) if (((mk ^ o) >> bit) & 1) d += (bit == 1 || bit == 3 || bit == 4 || bit == 6) ? 2 : 1;
+                    if (d < bd) { bd = d; best = o; }
+                }
+                if (best >= 0) memcpy(tab[st][mk], tab[st][best], sizeof tab[st][mk]);
+            }
+            memset(tp, 0, sizeof tp);
+            for (mk = 0; mk < 256; mk++) for (q = 0; q < 4; q++) {
+                uint16_t w = tab[st][mk][q] & 0xFFF;
+                for (i = 0; i < nl && list[i] != w; i++) ;
+                if (i == nl && nl < 640) list[nl++] = w;
+                tp[(q * 256 + mk) * 4] = (uint8_t)i; tp[(q * 256 + mk) * 4 + 1] = (uint8_t)(i >> 8); tp[(q * 256 + mk) * 4 + 3] = 255;
+            }
+            rows = (nl + 15) / 16; if (rows > 20) rows = 20;
+            memset(sheet, 0, sizeof sheet);
+            for (i = 0; i < nl && i < 16 * rows; i++) {
+                tile(((last_bank * 0x1000) + list[i]) ^ 0x800, t);
+                for (y = 0; y < 8; y++) for (x = 0; x < 8; x++) { uint8_t *o = sheet + (((i / 16) * 8 + y) * 128 + (i % 16) * 8 + x) * 4; o[0] = t[y * 8 + x]; o[3] = 255; }
+            }
+            put_head(&b, 180 + st, 128, rows * 8); put(&b, sheet, (size_t)128 * rows * 8 * 4);
+            put_head(&b, 186 + st, 64, 16); put(&b, tp, sizeof tp);   /* (w is one byte: 64 x 16, the same 1024 entries in order) */
+        }
     }
     free(mz);
     if (!(f = fopen(out_path, "wb")) || fwrite(b.buf, 1, b.n, f) != b.n) { if (f) fclose(f); free(b.buf); return 0; }

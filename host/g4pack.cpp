@@ -27,6 +27,7 @@
    player's own ROM: they are for their own use, not for sharing.
    PNG reading/writing: stb_image / stb_image_write (host/stb, public domain or MIT). */
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -38,6 +39,10 @@
 #include "stb/stb_image_write.h"
 #include "g4pack.h"
 #include "g4data.h"                                    /* inflate_raw (pictures.bin) */
+#include <atomic>
+#ifdef G4_SDL
+#include <SDL3/SDL.h>                                  /* the background loader thread */
+#endif
 
 int pack_scale;                                        /* 0 = no pack */
 int pack_frame_ticks = 8;
@@ -47,6 +52,15 @@ int pack_dumping;
 typedef struct { uint32_t key; int kind, loaded, w, h; uint8_t *rgba; long boff; uint32_t blen; } entry_t;   /* boff >= 0: in pictures.bin */
 static uint8_t *bundle; static size_t bundle_n;          /* pictures.bin (see pack_open) */   /* kind: PACK_TILE / SPRITE / PIC */
 static entry_t *entries; static int n_entries;
+/* Per entry: 0 not loaded, 1 being loaded, 2 done (rgba set or NULL). Pictures used to be read and decoded the first
+   time a frame needed them -- 30-110 at once when walking into a new part of a maze, up to 0.6 s per 2 s with the XBLA
+   pack (user 2026-12-08: "the game was slowing down around 5-10%, with the audio slowing with it"). Now a low-priority
+   thread loads every tile/sprite picture from the start (preload_main); a frame that needs one not loaded yet still
+   loads it itself, and one that the thread is loading at that moment is waited for. */
+static std::atomic<unsigned char> *est;
+#ifdef G4_SDL
+static int SDLCALL preload_main(void *arg);
+#endif
 static uint32_t *dumped; static int n_dumped, cap_dumped;
 
 static uint32_t crc_tab[256];
@@ -134,47 +148,92 @@ int pack_open(const char *base, const char *name)
         fclose(f);
     }
     fprintf(stderr, "pack: %s, scale %d, %d pictures\n", name, pack_scale, n_entries);
+    est = new std::atomic<unsigned char>[n_entries > 0 ? n_entries : 1]();
+    for (k = 0; k < n_entries; k++) est[k].store(0);
+#ifdef G4_SDL
+    if (!getenv("G4NOPRELOAD")) {                      /* test aid: G4NOPRELOAD=1 = the old load-when-needed only */
+        SDL_Thread *t = SDL_CreateThread(preload_main, "packload", NULL);
+        if (t) SDL_DetachThread(t);
+    }
+#endif
     return 1;
 }
 /* a replacement picture: kind, key (fingerprint, or the Gauntlet II picture number), its size at
    scale 1 (8x8 for tiles and sprites) -> RGBA at the pack's scale, or NULL */
+int pack_timing;                                     /* set by the host when it logs frame times */
+double pack_load_ms; std::atomic<int> pack_load_n; std::atomic<unsigned> pack_preload_done_ms;               /* test aid (G4FRAMELOG): time spent loading pictures */
+static const uint8_t *pack_get_1(int kind, uint32_t key, int w, int h);
 const uint8_t *pack_get(int kind, uint32_t key, int w, int h)
+{
+    static int flog = -1; struct timespec t0, t1; const uint8_t *r; int before = pack_load_n;
+    if (flog < 0) flog = pack_timing;
+    if (!flog) return pack_get_1(kind, key, w, h);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = pack_get_1(kind, key, w, h);
+    if (pack_load_n != before) { clock_gettime(CLOCK_MONOTONIC, &t1); pack_load_ms += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6; }
+    return r;
+}
+/* load one entry's picture (from pictures.bin or its PNG); any thread */
+static void entry_load(entry_t *e, int kind, uint32_t key, int w, int h)
+{
+    if (e->boff >= 0) {                                /* from pictures.bin */
+        size_t outn = 0; uint8_t *px; int side = 8 * pack_scale, i;
+        static const uint8_t shade[5] = {255, 192, 128, 77, 41};
+        px = e->blen > 2 ? inflate_raw(bundle + e->boff + 2, e->blen - 2, &outn) : NULL;   /* (after zlib's 2 bytes) */
+        if (px && outn == (size_t)(side * side) && w == 8 && h == 8 && (e->rgba = (uint8_t *)malloc(outn * 4))) {
+            for (i = 0; i < side * side; i++) {
+                uint8_t v = px[i], *o = e->rgba + 4 * i;
+                if (v == 0xFF) { o[0] = o[1] = o[2] = o[3] = 0; }
+                else if (v == 0xFE) { o[0] = 0; o[1] = 64; o[2] = 255; o[3] = 255; }
+                else { o[0] = (uint8_t)((v & 15) * 17); o[1] = shade[(v >> 4) < 5 ? v >> 4 : 2]; o[2] = 0; o[3] = 255; }
+            }
+        }
+        free(px);
+    } else {                                           /* its PNG */
+        char path[1400], fn[64]; int iw, ih, n; uint8_t *p;
+        if (kind == PACK_PIC && (key >> 16)) snprintf(fn, sizeof fn, "g2pic_%02u_%u.png", key & 0xFFFF, (key >> 16) - 1);
+        else snprintf(fn, sizeof fn, KIND_FMT[kind], key);
+        snprintf(path, sizeof path, "%s/%s", pack_dir, fn);
+        p = stbi_load(path, &iw, &ih, &n, 4);
+        if (p && iw == w * pack_scale && ih == h * pack_scale) e->rgba = p;
+        else if (p) { stbi_image_free(p); fprintf(stderr, "pack: %s is %dx%d, not %dx%d -- skipped\n", path, iw, ih, w * pack_scale, h * pack_scale); }
+    }
+}
+#ifdef G4_SDL
+static int SDLCALL preload_main(void *arg)
+{
+    int k;
+    (void)arg;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    for (k = 0; k < n_entries; k++) {
+        entry_t *e = &entries[k]; unsigned char z = 0;
+        if (e->kind != PACK_TILE && e->kind != PACK_SPRITE) continue;
+        if (est[k].compare_exchange_strong(z, 1)) { entry_load(e, e->kind, e->key, 8, 8); est[k].store(2, std::memory_order_release); }
+    }
+    pack_preload_done_ms = (unsigned)SDL_GetTicks() | 1;   /* (the frame log says when) */
+    return 0;
+}
+#endif
+static const uint8_t *pack_get_1(int kind, uint32_t key, int w, int h)
 {
     int lo = 0, hi = n_entries - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2; entry_t *e = &entries[mid];
         int c = e->kind != kind ? (e->kind < kind ? -1 : 1) : (e->key < key ? -1 : e->key > key);
         if (!c) {
-            if (!e->loaded && e->boff >= 0) {           /* from pictures.bin */
-                size_t outn = 0; uint8_t *px; int side = 8 * pack_scale, i;
-                static const uint8_t shade[5] = {255, 192, 128, 77, 41};
-                e->loaded = 1;
-                px = e->blen > 2 ? inflate_raw(bundle + e->boff + 2, e->blen - 2, &outn) : NULL;   /* (after zlib's 2 bytes) */
-                if (px && outn == (size_t)(side * side) && w == 8 && h == 8 && (e->rgba = (uint8_t *)malloc(outn * 4))) {
-                    for (i = 0; i < side * side; i++) {
-                        uint8_t v = px[i], *o = e->rgba + 4 * i;
-                        if (v == 0xFF) { o[0] = o[1] = o[2] = o[3] = 0; }
-                        else if (v == 0xFE) { o[0] = 0; o[1] = 64; o[2] = 255; o[3] = 255; }
-                        else { o[0] = (uint8_t)((v & 15) * 17); o[1] = shade[(v >> 4) < 5 ? v >> 4 : 2]; o[2] = 0; o[3] = 255; }
-                    }
-                }
-                free(px);
+            unsigned char v = est[mid].load(std::memory_order_acquire), z = 0;
+            if (v == 2) return e->rgba;
+            if (v == 0 && est[mid].compare_exchange_strong(z, 1)) {   /* the first time it is needed: load it here */
+                entry_load(e, kind, key, w, h); pack_load_n++;
+                est[mid].store(2, std::memory_order_release);
+                return e->rgba;
             }
-            if (!e->loaded) {                          /* the first time it is needed */
-                char path[1400], fn[64]; int iw, ih, n; uint8_t *p;
-                e->loaded = 1;
-                if (kind == PACK_PIC && (key >> 16)) snprintf(fn, sizeof fn, "g2pic_%02u_%u.png", key & 0xFFFF, (key >> 16) - 1);
-                else snprintf(fn, sizeof fn, KIND_FMT[kind], key);
-                snprintf(path, sizeof path, "%s/%s", pack_dir, fn);
-                p = stbi_load(path, &iw, &ih, &n, 4);
-                if (p && iw == w * pack_scale && ih == h * pack_scale) e->rgba = p;
-                else if (p) { stbi_image_free(p); fprintf(stderr, "pack: %s is %dx%d, not %dx%d -- skipped\n", path, iw, ih, w * pack_scale, h * pack_scale); }
-            }
+            while (est[mid].load(std::memory_order_acquire) != 2) {}   /* the thread is loading it: a moment */
             return e->rgba;
         }
         if (c < 0) lo = mid + 1; else hi = mid - 1;
     }
-    if (kind == PACK_SPRITE && pack_palette) return pack_get(PACK_TILE, key, w, h);   /* palette packs: one picture serves both */
+    if (kind == PACK_SPRITE && pack_palette) return pack_get_1(PACK_TILE, key, w, h);   /* palette packs: one picture serves both */
     return NULL;
 }
 const uint8_t *pack_tile(uint32_t key) { return pack_get(PACK_TILE, key, 8, 8); }

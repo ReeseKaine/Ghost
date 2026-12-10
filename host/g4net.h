@@ -12,7 +12,9 @@ extern int net_delay_fixed;                    /* --delay given */
 extern uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];
 void net_host(int port, int players, uint32_t rom_hash);    /* blocks until everyone has joined */
 void net_join(const char *host, int port, uint32_t rom_hash, int seat);   /* seat 1-3 asked for (0 any) */
-void net_frame(long frame, uint8_t local, uint8_t held[4]); /* send ours, wait for everyone's */
+void net_fine_timing(void);   /* Windows: 1 ms timer, no background slow-down (call once at start) */
+void net_frame(long frame, uint8_t local, uint8_t local_data, uint8_t held[4], uint8_t data[4]); /* send ours, wait for
+                                                            everyone's (+ a data byte a player: a loaded save, g4mods) */
 void net_hash(long frame, uint32_t h);                      /* every 60 frames: state check */
 /* the lobby (g4net.cpp) */
 int  lobby_host_open(int port, uint32_t rom_hash);

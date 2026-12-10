@@ -237,7 +237,8 @@ int data_g2_levels(const launch_roms *r, const char *out_path)
                 exs[s][5 + 4 * e] = (uint8_t)((m->header[6] >> 4) << 4 | (m->header[5] >> 4)); e++;
                 exs[s][0] = (uint8_t)(e >> 8); exs[s][1] = (uint8_t)e; exlen[s] = 2 + 4 * (size_t)e;
             }
-            if ((m->header[5] & 15) >= 6) {                /* a wall style Gauntlet IV lacks (the record says 0): row-0
+            {                                             /* the wall style and wall colour set (styles 6-15 Gauntlet IV
+                                                           lacks -- the record says 0 -- and since 2026-12-04 0-5 too): row-0
                                                            marker cell 12, type 34, aux = wall colour set << 4 | style ->
                                                            g4mods draws Gauntlet II's own wall pictures (g2walls.cpp) */
                 int e = exs[s][0] << 8 | exs[s][1];

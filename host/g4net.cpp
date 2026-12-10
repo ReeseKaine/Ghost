@@ -60,7 +60,7 @@ uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];   /* shop upgrades: ours (se
 
 enum { M_HELLO = 1, M_WELCOME, M_INPUT, M_FRAME, M_HASH, M_DESYNC, M_REFUSE, M_PING, M_PONG,
        L_HELLO = 16, L_WANT, L_STATE, L_GO };       /* the lobby (lobby_*) */
-enum { VERSION = 9, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02) */
+enum { VERSION = 14, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02); 10: zoomed camera follows freely (2026-12-04); 11: player cameras (host option, shop byte SB_ULT bit 5); 12: a data byte per player per frame (loaded saves); 13: shop byte SB_HP = COIN MULTIPLIER level, G2 thief/rule fixes (2026-12-05); 14: v0.2.2 (GIII Music option, Orb chamber, loaded saves) */
 
 int net_active, net_player, net_players, net_delay = 4, net_teamplayer;
 int net_delay_fixed;                          /* --delay given: no automatic delay */
@@ -69,7 +69,8 @@ void (*net_idle)(void);                       /* called while waiting (window ev
 
 static sock_t peer[4];                        /* host: clients by player 1..3; client: peer[0] = host */
 static struct { uint8_t buf[512]; int len; } rx[4];
-static uint8_t inputs[RING][4];               /* buttons for frame % RING, per player */
+static uint8_t inputs[RING][4], datas[RING][4];   /* buttons for frame % RING, per player; + a data byte each (SAVES:
+                                                 a loaded save's letters, one a frame -- version 12) */
 static uint8_t have[RING];                    /* bit per player: present (host) / 0xFF = set in (client) */
 static long have_frame[RING];
 static struct { long frame; uint32_t hash[4]; uint8_t got, told; } hashes[16];   /* by player */
@@ -88,8 +89,8 @@ static int msg_len(uint8_t type)
     case L_WANT: return 1 + 1;
     case L_STATE: return 1 + 5;
     case L_GO: return 1 + 3;
-    case M_INPUT: return 1 + 5;
-    case M_FRAME: return 1 + 8;
+    case M_INPUT: return 1 + 6;
+    case M_FRAME: return 1 + 12;
     case M_HASH: return 1 + 8;
     case M_DESYNC: return 1 + 4;
     case M_REFUSE: return 1 + 1;
@@ -147,6 +148,29 @@ static int take(int i, uint8_t *m)
 }
 
 static void idle(void) { if (net_idle) net_idle(); }
+
+/* FINE TIMING ON WINDOWS (user 2026-12-06: "the online game was lagging heavily when not focused. It was also lagging
+   when IN focus"). Windows wakes a sleeping program only every 15.6 ms unless it asks for 1 ms: every short wait for
+   another player's buttons (select in pump, SDL_Delay in the frame pacing) could cost a whole frame, the other
+   computers then waited for this one, and the lockstep game crawled. Windows 11 also slows the timers and the speed
+   of a program whose window is in the background ("power throttling") -- switched off for this program. */
+void net_fine_timing(void)
+{
+#ifdef _WIN32
+    typedef unsigned (WINAPI *tbp_fn)(unsigned);
+    typedef BOOL (WINAPI *spi_fn)(HANDLE, int, void *, DWORD);
+    HMODULE mm = LoadLibraryA("winmm.dll"), k32 = GetModuleHandleA("kernel32.dll");
+    tbp_fn tbp = mm ? (tbp_fn)(void *)GetProcAddress(mm, "timeBeginPeriod") : NULL;
+    spi_fn spi = k32 ? (spi_fn)(void *)GetProcAddress(k32, "SetProcessInformation") : NULL;   /* (Windows 8+) */
+    if (tbp) tbp(1);                                     /* 1 ms timer for the whole run (ended by Windows at exit) */
+    if (spi) {                                           /* PROCESS_POWER_THROTTLING_STATE: version 1, control
+                                                          EXECUTION_SPEED 1 | IGNORE_TIMER_RESOLUTION 4, state 0 = off */
+        struct { unsigned long version, control, state; } pt = {1, 1 | 4, 0};
+        spi(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &pt, sizeof pt);
+    }
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);   /* (a busy browser does not starve the game) */
+#endif
+}
 
 static double now_ms(void)
 {
@@ -388,8 +412,8 @@ static void host_messages(void)
         while (peer[i] != BADSOCK && take(i, m)) {
             if (m[0] == M_INPUT) {
                 long f = (long)get32(m + 1); int k = (int)(f % RING);
-                if (have_frame[k] != f) { have_frame[k] = f; have[k] = 0; memset(inputs[k], 0, 4); }
-                inputs[k][i] = m[5]; have[k] |= (uint8_t)(1 << i);
+                if (have_frame[k] != f) { have_frame[k] = f; have[k] = 0; memset(inputs[k], 0, 4); memset(datas[k], 0, 4); }
+                inputs[k][i] = m[5]; datas[k][i] = m[6]; have[k] |= (uint8_t)(1 << i);
             } else if (m[0] == M_HASH) record_hash((long)get32(m + 1), get32(m + 5), i);
         }
 }
@@ -400,31 +424,31 @@ static void client_messages(void)
     while (take(0, m)) {
         if (m[0] == M_FRAME) {
             long f = (long)get32(m + 1); int k = (int)(f % RING);
-            have_frame[k] = f; have[k] = 0xFF; memcpy(inputs[k], m + 5, 4);
+            have_frame[k] = f; have[k] = 0xFF; memcpy(inputs[k], m + 5, 4); memcpy(datas[k], m + 9, 4);
         } else if (m[0] == M_DESYNC) fprintf(stderr, "net: DESYNC reported at frame %ld\n", (long)get32(m + 1));
     }
 }
 
-void net_frame(long frame, uint8_t local, uint8_t held[4])
+void net_frame(long frame, uint8_t local, uint8_t local_data, uint8_t held[4], uint8_t data[4])
 {
     long target = frame + net_delay; int k, i, all = (1 << net_players) - 1;
     if (net_player == 0) {
         k = (int)(target % RING);
-        if (have_frame[k] != target) { have_frame[k] = target; have[k] = 0; memset(inputs[k], 0, 4); }
-        inputs[k][0] = local; have[k] |= 1;
+        if (have_frame[k] != target) { have_frame[k] = target; have[k] = 0; memset(inputs[k], 0, 4); memset(datas[k], 0, 4); }
+        inputs[k][0] = local; datas[k][0] = local_data; have[k] |= 1;
     } else {
-        uint8_t m[6]; m[0] = M_INPUT; put32(m + 1, (uint32_t)target); m[5] = local;
-        send_all(peer[0], m, 6);
+        uint8_t m[7]; m[0] = M_INPUT; put32(m + 1, (uint32_t)target); m[5] = local; m[6] = local_data;
+        send_all(peer[0], m, 7);
     }
-    memset(held, 0, 4);
+    memset(held, 0, 4); memset(data, 0, 4);
     if (frame < net_delay) return;                       /* the first frames have no buttons */
     k = (int)(frame % RING);
     for (;;) {
         if (net_player == 0) {
             host_messages();
             if (have_frame[k] == frame && (have[k] & all) == all) {
-                uint8_t m[9]; m[0] = M_FRAME; put32(m + 1, (uint32_t)frame); memcpy(m + 5, inputs[k], 4);
-                for (i = 1; i < 4; i++) if (peer[i] != BADSOCK) send_all(peer[i], m, 9);
+                uint8_t m[13]; m[0] = M_FRAME; put32(m + 1, (uint32_t)frame); memcpy(m + 5, inputs[k], 4); memcpy(m + 9, datas[k], 4);
+                for (i = 1; i < 4; i++) if (peer[i] != BADSOCK) send_all(peer[i], m, 13);
                 break;
             }
         } else {
@@ -434,7 +458,8 @@ void net_frame(long frame, uint8_t local, uint8_t held[4])
         idle();
         pump(2);
     }
-    for (i = 0; i < net_players; i++) held[net_seat[i] & 3] = inputs[k][i];   /* each player's buttons on their seat */
+    for (i = 0; i < net_players; i++) { held[net_seat[i] & 3] = inputs[k][i]; data[net_seat[i] & 3] = datas[k][i]; }   /* each
+                                                           player's buttons (and data byte) on their seat */
 }
 
 void net_hash(long frame, uint32_t h)

@@ -209,7 +209,7 @@ void audio_init(void)
 /* A voice channel (the Gauntlet II narration, g4mods.cpp): signed 8-bit clips at their own rate,
    played one after another from a short queue and mixed into both speakers. */
 static const int8_t *voice_q[8]; static uint32_t voice_n[8], voice_r[8];
-static int voice_head, voice_count; static uint32_t voice_pos;   /* 16.16 position in the clip */
+static int voice_head, voice_count; static uint64_t voice_pos;   /* 16.16 position in the clip (64-bit: see fx below) */
 int audio_voice_gain = 110;
 void audio_voice_queue(const int8_t *samples, uint32_t n, uint32_t rate)
 {
@@ -219,7 +219,7 @@ void audio_voice_stop(void) { voice_count = 0; voice_pos = 0; }
 int audio_voice_busy(void) { return voice_count; }
 /* Effects channel (the Gauntlet II sound effects, g2_sfx.bin through g4mods.cpp): signed 16-bit clips at
    their own rate (a different rate = a different pitch), up to 8 at once, at the Effects volume. */
-static struct { const int16_t *s; uint32_t n, rate, pos; } fx[8];
+static struct { const int16_t *s; uint32_t n, rate; uint64_t pos; } fx[8];   /* (pos 64-bit: 16.16 in 32 bits wrapped at 65536 samples = 2.3 s, so longer effects looped forever -- user 2026-12-07: the maze-start tune 66 on an endless loop) */
 void audio_sfx_play(const int16_t *samples, uint32_t n, uint32_t rate)
 {
     int k, pick = 0; uint32_t most = 0;
@@ -231,15 +231,17 @@ void audio_sfx_play(const int16_t *samples, uint32_t n, uint32_t rate)
     fx[pick].s = samples; fx[pick].n = n; fx[pick].rate = rate; fx[pick].pos = 0;
 }
 void audio_sfx_stop(void) { int k; for (k = 0; k < 8; k++) fx[k].s = NULL; }
+void audio_sfx_stop_clip(const int16_t *samples) { int k; for (k = 0; k < 8; k++) if (fx[k].s == samples) fx[k].s = NULL; }
+int audio_sfx_count(const int16_t *samples) { int k, n = 0; for (k = 0; k < 8; k++) if (fx[k].s == samples && (fx[k].pos >> 16) < fx[k].n) n++; return n; }
 static int32_t sfx_sample(void)
 {
     int32_t v = 0; int k;
     for (k = 0; k < 8; k++) if (fx[k].s) {
-        uint32_t i = fx[k].pos >> 16;
+        uint32_t i = (uint32_t)(fx[k].pos >> 16);
         if (i >= fx[k].n) { fx[k].s = NULL; continue; }
         { uint32_t left = fx[k].n - i;                 /* a short fade at the end (clips cut short end clean) */
           v += left < 512 ? fx[k].s[i] * (int32_t)left / 1024 : fx[k].s[i] / 2; }
-        fx[k].pos += (uint32_t)(((uint64_t)fx[k].rate << 16) / AUDIO_RATE);
+        fx[k].pos += (((uint64_t)fx[k].rate << 16) / AUDIO_RATE);
     }
     return v;
 }
@@ -249,7 +251,7 @@ static int32_t voice_sample(void)
     while (voice_count && (voice_pos >> 16) >= voice_n[voice_head]) { voice_head = (voice_head + 1) & 7; voice_count--; voice_pos = 0; }
     if (!voice_count) return 0;
     v = voice_q[voice_head][voice_pos >> 16] * audio_voice_gain;
-    voice_pos += (uint32_t)(((uint64_t)voice_r[voice_head] << 16) / AUDIO_RATE);
+    voice_pos += (((uint64_t)voice_r[voice_head] << 16) / AUDIO_RATE);
     return v;
 }
 

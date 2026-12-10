@@ -16,6 +16,49 @@ struct qoa_mem { void *p; template <class T> operator T *() const { return stati
 #include <stdlib.h>
 #include <string.h>
 #include "g4music.h"
+#include <dirent.h>
+#include <sys/stat.h>
+#include <ctype.h>
+
+void music_track_free(music_track *t) { free(t->pcm); memset(t, 0, sizeof *t); }
+static int is_mp3(const char *n)                     /* name ends in .mp3, any case */
+{
+    size_t l = strlen(n);
+    return l > 4 && n[l - 4] == '.' && tolower((unsigned char)n[l - 3]) == 'm' && tolower((unsigned char)n[l - 2]) == 'p' && n[l - 1] == '3';
+}
+static int name_cmp(const void *a, const void *b)
+{
+    const char *x = (const char *)a, *y = (const char *)b;
+    for (; *x && tolower((unsigned char)*x) == tolower((unsigned char)*y); x++, y++) {}
+    return tolower((unsigned char)*x) - tolower((unsigned char)*y);
+}
+int music_sets(const char *base, char names[][128], int max)
+{
+    char dir[1200], p[1400]; DIR *d; struct dirent *de; int n = 0, loose = 0, first;
+    if (max < 1) return 0;
+    snprintf(names[n++], 128, "original");
+    snprintf(dir, sizeof dir, "%smusic", base);
+    if (!(d = opendir(dir))) return n;
+    first = n + 1;                                       /* (slot n is kept for the loose files) */
+    n++;
+    while ((de = readdir(d)) && n < max) {
+        struct stat st;
+        if (de->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        if (stat(p, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { if (strlen(de->d_name) < 128) snprintf(names[n++], 128, "%s", de->d_name); }
+        else if (is_mp3(de->d_name)) loose = 1;
+    }
+    closedir(d);
+    qsort(names[first], (size_t)(n - first), sizeof names[0], name_cmp);
+    if (loose) names[first - 1][0] = 0;
+    else { memmove(names[first - 1], names[first], (size_t)(n - first) * sizeof names[0]); n--; }
+    return n;
+}
+const char *music_set_label(const char *set)
+{
+    return !strcmp(set, "original") ? "Original" : !set[0] ? "Music folder" : set;
+}
 
 int music_decode(const char *path, music_track *t)
 {

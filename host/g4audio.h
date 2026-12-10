@@ -19,6 +19,8 @@ void    audio_voice_queue(const int8_t *samples, uint32_t n, uint32_t rate);   /
 void    audio_voice_stop(void);
 void    audio_sfx_play(const int16_t *samples, uint32_t n, uint32_t rate);   /* an effect (up to 8 at once) */
 void    audio_sfx_stop(void);
+void    audio_sfx_stop_clip(const int16_t *samples);   /* stop every slot playing this clip */
+int     audio_sfx_count(const int16_t *samples);   /* how many slots play this clip now */
 int     audio_voice_busy(void);
 extern int audio_voice_gain;
 void    audio_music_play(const int16_t *pcm, uint64_t frames, int channels, unsigned rate, int loop);

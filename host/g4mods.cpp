@@ -18,6 +18,8 @@
  *   Music: Arcade starts its song only on level 1 (0x28AE) and plays it on; a level-8 start
  *   runs that once as on level 1 (0x288E wrapper).
  */
+#include <mutex>
+#include <atomic>
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
@@ -27,6 +29,7 @@
 #include "g4mods.h"
 #include "g4pack.h"
 #include "g4net.h"
+#include <time.h>
 #include "nesquest.h"
 
 int mods_enabled = 1;
@@ -37,9 +40,11 @@ const char *mods_map_label(void) { return map_label; }
 static int start_level8;                 /* the option; changed only through the menu, so online
                                             every copy changes it on the same frame */
 static uint32_t str_ult_off, str_ult_on, str_ult_locked;
+static int g3_alt_music;                 /* Quest Options "GIII Music": 1 = the NES tunes in GAUNTLET III's Labyrinths */
+static uint32_t str_g3m_g4, str_g3m_nes;
 static int ult_on[2];                    /* Ultimate Challenge switched on: [0] GAUNTLET IV, [1] GAUNTLET III (Quest Options) */
 extern int quest_nes;                    /* SELECT GAME in Quest: GAUNTLET III (the NES quest; defined below) */
-static uint32_t g2t_str_lbl, g2t_str_no, g2t_line[2];   /* the Gauntlet II sound test (see sound_test) */
+static uint32_t g2t_str_lbl, g2t_str_no, g2t_line[8];   /* the combined sound test (see sound_test) */
 enum { ORB_NONE, ORB_SHUT, ORB_FIGHT, ORB_OPEN, ORB_TAKEN, ORB_GONE, ORB_DRAGON2, ORB_DRAGON2_WON, ORB_EPILOGUE,
        ORB_END2 };
 static int orb_state, g3_ending;                         /* GAUNTLET III's Vault finale (see orb_enter) */
@@ -53,6 +58,13 @@ enum {
     FN_ULT_DRAW     = 0x0FD070,
     FN_HERO_TEST    = 0x0FD080,          /* OPTIONS (MODE SELECT): Hero Test, Screen Test (user 2026-12-02) */
     FN_SCREEN_TEST  = 0x0FD090,
+    FN_STATS        = 0x0FD0A0,          /* OPTIONS: Statistics (user 2026-12-04, Gauntlet II's service mode) */
+    FN_RESET_CHANGE = 0x0FD0B0,          /* OPTIONS: Reset High Scores / Restore Default Options (user 2026-12-04) */
+    FN_RESET_DRAW   = 0x0FD0C0,
+    FN_RESET_CHANGE2 = 0x0FD0D0,         /* (the second: Restore Default Options) */
+    FN_RESET_DRAW2  = 0x0FD0E0,
+    FN_G3MUS_CHANGE = 0x0FD0F0,          /* Quest Options: GIII Music (user 2026-12-09) */
+    FN_G3MUS_DRAW   = 0x0FD100,
     OPT_TABLE   = 0x024096,              /* per mode: pointer to {items, a2, a3, d6, d7} */
     ARCADE_OPT  = 0x0240A6,
     SHARED_OPT  = 0x0240DE
@@ -96,6 +108,7 @@ static void use_set(int s)
 static int g2_mirror;                    /* this play's mirror version: bit 0 left-right, bit 1 top-bottom */
 static uint32_t rnd_rule;          /* the random rule of this play of the maze (Gauntlet II 0x436FE) */
 static const char *rnd_msg;        /* its message, shown when play starts */
+static void rule_apply(void);          /* (below: the rule's effects, after it is picked) */
 
 void mods_init(void)
 {
@@ -121,8 +134,9 @@ void mods_init(void)
        Quest: Ultimate Challenge; Record: Start Level; Battle: none (its menu loses the Options line, menu_wrap). The
        shared ones go to OPTIONS on MODE SELECT (general_options): BGM, Language, Controller Test, Sound Test, Hero
        Test (the HERO VIEWER) and Screen Test (Gauntlet II's service-mode screen tests). */
-    {   uint32_t quest, ch[6], dr[6], en[6], ja[6], ult_label = put_string("Ultimate Challenge"),
-                 hero_l = put_string("Hero Test"), scr_l = put_string("Screen Test");
+    {   uint32_t quest, ch[9], dr[9], en[9], ja[9], ult_label = put_string("Ultimate Challenge"), g3m_label = put_string("GIII Music"),
+                 hero_l = put_string("Hero/Monster Test"), scr_l = put_string("Screen Test"), stat_l = put_string("Statistics"),
+                 rhs_l = put_string("Reset High Scores"), rdo_l = put_string("Restore Default Options");
         int k;                                /* (Debug Infinite XP removed before v0.2.0, user 2026-11-30) */
 #define OPT_ITEM(i, a, b, e, j) (ch[i] = (a), dr[i] = (b), en[i] = (e), ja[i] = (j))
 #define OPT_ORIG(i, n) OPT_ITEM(i, rd32(rd32(ARCADE_OPT + 4) + 4u * (n)), rd32(rd32(ARCADE_OPT + 8) + 4u * (n)), \
@@ -133,19 +147,24 @@ void mods_init(void)
         OPT_ITEM(0, FN_LEVEL_CHANGE, FN_LEVEL_DRAW, str_label_en, str_label_ja);
         record = opt_table(1, ch, dr, en, ja);
         OPT_ITEM(0, FN_ULT_CHANGE, FN_ULT_DRAW, ult_label, ult_label);
-        quest = opt_table(1, ch, dr, en, ja);
+        OPT_ITEM(1, FN_G3MUS_CHANGE, FN_G3MUS_DRAW, g3m_label, g3m_label);
+        quest = opt_table(2, ch, dr, en, ja);
         OPT_ORIG(0, 6); OPT_ORIG(1, 5); OPT_ORIG(2, 7); OPT_ORIG(3, 8);   /* BGM, Language, Controller Test, Sound Test */
         OPT_ITEM(4, FN_HERO_TEST, 0x02476A, hero_l, hero_l);           /* (0x2476A: "PRESS AorC BUTTON" under the label,
                                                                            as for the two tests) */
         OPT_ITEM(5, FN_SCREEN_TEST, 0x02476A, scr_l, scr_l);
-        opt_general = opt_table(6, ch, dr, en, ja);
+        OPT_ITEM(6, FN_STATS, 0x02476A, stat_l, stat_l);
+        OPT_ITEM(7, FN_RESET_CHANGE, FN_RESET_DRAW, rhs_l, rhs_l);
+        OPT_ITEM(8, FN_RESET_CHANGE2, FN_RESET_DRAW2, rdo_l, rdo_l);
+        opt_general = opt_table(9, ch, dr, en, ja);
 #undef OPT_ITEM
 #undef OPT_ORIG
         wr16(0x039796 + 20, 0x0B + 3 + 1);    /* BATTLE's menu box: three lines now */
+        str_g3m_g4 = put_string("Gauntlet 4"); str_g3m_nes = put_string("NES       ");
         str_ult_off = put_string("Off   "); str_ult_on = put_string("On    "); str_ult_locked = put_string("Locked");
         wr32(OPT_TABLE + 1 * 4, quest); }
     g2t_str_lbl = put_string("G II"); g2t_str_no = put_string("No.");
-    g2t_line[0] = put_string("                         "); g2t_line[1] = put_string("                         ");
+    { int k; for (k = 0; k < 8; k++) g2t_line[k] = put_string("                         "); }
     wr32(OPT_TABLE + 0 * 4, arcade);
     wr32(OPT_TABLE + 3 * 4, record);
 }
@@ -262,9 +281,13 @@ static const char *const shop_hero_name[4] = {"WARRIOR", "VALKYRIE", "WIZARD", "
 #define SHOP_POINTS_MAX 9999999999LL                    /* the most the SHOP's player list shows (10 digits) */
 #define SHOP_CRED_N 11                                   /* credits 10..20 */
 static const long shop_cred_price[SHOP_CRED_N] = {50000, 100000, 200000, 300000, 400000, 500000, 600000, 700000, 800000, 900000, 1000000};
-#define SHOP_HP_N 9
-static const int shop_hp_value[SHOP_HP_N] = {2500, 3000, 3500, 4000, 4500, 5000, 7500, 10000, 50000};
-static const long shop_hp_price[SHOP_HP_N] = {250000, 500000, 1000000, 1500000, 2000000, 2500000, 5000000, 10000000, 50000000};
+/* COIN MULTIPLIER (user 2026-12-05, replaces START nnnnHP; arcade Gauntlet II service mode Coin Options "Multiplier",
+   up to 8): each coin gives the health per coin times N (2000 -> 4000 ... 16000). */
+#define SHOP_MULT_N 7
+static const int shop_mult_value[SHOP_MULT_N] = {2, 3, 4, 5, 6, 7, 8};
+static const long shop_mult_price[SHOP_MULT_N] = {1000000, 2500000, 5000000, 10000000, 15000000, 25000000, 50000000};
+/* the old START nnnnHP ladder's prices: an old save's level is refunded as score (user 2026-12-05) */
+static const long shop_oldhp_price[9] = {250000, 500000, 1000000, 1500000, 2000000, 2500000, 5000000, 10000000, 50000000};
 #define SHOP_XP_N 17
 static const int shop_xp_value[SHOP_XP_N] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 25, 50};
 static const long shop_xp_price[SHOP_XP_N] = {50000, 60000, 70000, 80000, 90000, 100000, 110000, 120000, 130000, 140000,
@@ -276,13 +299,14 @@ static const long shop_g4_price[5] = {3000000, 2500000, 2500000, 2500000, 250000
 typedef struct {
     long long points;                                    /* (64-bit: Windows' long is 32-bit, and balances pass 2 billion) */
     uint8_t found[2][4], start[2][4], perm[2][4];        /* [Arcade, Quest][hero]: power-up masks (bit k) */
-    uint8_t cred, inf, indiv, hp, nodrain, a_zoom;       /* Arcade: credit tier 0..11, ..., hp tier 0..9, zoom 0..16 */
+    uint8_t cred, inf, indiv, mult, nodrain, a_zoom;     /* Arcade: credit tier 0..11, ..., coin multiplier tier 0..7, zoom 0..16 */
     uint8_t xp[4], q_zoom, g4[4];                        /* Quest: XP tier per hero 0..17, zoom, GAUNTLET IV items per hero */
     uint8_t g3_ult, g4_ult, g3_done, g4_done, orb;       /* Ultimate bought; heroes that finished each quest (mask); DEFEND ORB seen */
+    uint8_t g3_chests, off_g3chests;                     /* GAUNTLET III UNLOCKED CHESTS (user 2026-12-08): no key needed; switched off */
     /* ON/OFF (user 2026-12-01: "turn on and off individual upgrades purchased"): bought items switched off, and for the
        ones with levels the level in use (255 = the highest owned, also after buying more; 0 = off) */
     uint8_t off_start[2][4], off_perm[2][4], off_g4[4], off_inf, off_indiv, off_nodrain;
-    uint8_t use_cred, use_hp, use_azoom, use_qzoom, use_xp[4];
+    uint8_t use_cred, use_mult, use_azoom, use_qzoom, use_xp[4];
 } ShopProf;
 static ShopProf shop_p[4];
 static int shop_loaded;
@@ -325,7 +349,7 @@ static void shop_load(void)
     char path[1100], line[1024]; FILE *f; int p, m, h, any_v3 = 0, legacy = 0;
     if (shop_loaded) return;
     shop_loaded = 1; memset(shop_p, 0, sizeof shop_p);
-    for (p = 0; p < 4; p++) { ShopProf *s = &shop_p[p]; s->use_cred = s->use_hp = s->use_azoom = s->use_qzoom = 255; memset(s->use_xp, 255, 4); }
+    for (p = 0; p < 4; p++) { ShopProf *s = &shop_p[p]; s->use_cred = s->use_mult = s->use_azoom = s->use_qzoom = 255; memset(s->use_xp, 255, 4); }
     shop_path(path, sizeof path);
     if (!(f = fopen(path, "r"))) return;
     while (fgets(line, sizeof line, f)) if (strstr(line, " v3 ")) any_v3 = 1;
@@ -353,7 +377,15 @@ static void shop_load(void)
             snprintf(k, sizeof k, "%c%d_perm", m ? 'q' : 'a', h); s->perm[m][h] = (uint8_t)shop_hex(line, k, 63);
         }
         s->cred = (uint8_t)shop_hex(line, "credits", SHOP_CRED_N); s->inf = (uint8_t)shop_hex(line, "infinite", 1);
-        s->indiv = (uint8_t)shop_hex(line, "owncredits", 1); s->hp = (uint8_t)shop_hex(line, "health", SHOP_HP_N);
+        s->indiv = (uint8_t)shop_hex(line, "owncredits", 1); s->mult = (uint8_t)shop_hex(line, "coinmult", SHOP_MULT_N);
+        {   int old = shop_hex(line, "health", 9), j;       /* START nnnnHP from an older save: its price back as score */
+            if (old) {
+                for (j = 0; j < old; j++) s->points += shop_oldhp_price[j];
+                if (s->points > SHOP_POINTS_MAX) s->points = SHOP_POINTS_MAX;
+                legacy = 1;                                  /* saved at once, so it is refunded only once */
+                fprintf(stderr, "shop: player %d START HP level %d refunded (score now %lld)\n", p, old, s->points);
+            }
+        }
         s->nodrain = (uint8_t)shop_hex(line, "nodrain", 1); s->a_zoom = (uint8_t)shop_hex(line, "a_zoom", SHOP_ZOOM_N);
         for (h = 0; h < 4; h++) {
             snprintf(k, sizeof k, "q%d_xp", h); s->xp[h] = (uint8_t)shop_hex(line, k, SHOP_XP_N);
@@ -363,6 +395,7 @@ static void shop_load(void)
         s->g3_ult = (uint8_t)shop_hex(line, "g3_ultimate", 1); s->g4_ult = (uint8_t)shop_hex(line, "g4_ultimate", 1);
         s->g3_done = (uint8_t)shop_hex(line, "g3_done", 15); s->g4_done = (uint8_t)shop_hex(line, "g4_done", 15);
         s->orb = (uint8_t)shop_hex(line, "defend_orb", 1);
+        s->g3_chests = (uint8_t)shop_hex(line, "g3_chests", 1); s->off_g3chests = (uint8_t)shop_hex(line, "g3_chests_off", 1);
         for (m = 0; m < 2; m++) for (h = 0; h < 4; h++) {
             snprintf(k, sizeof k, "%c%d_startoff", m ? 'q' : 'a', h); s->off_start[m][h] = (uint8_t)shop_hex(line, k, 63);
             snprintf(k, sizeof k, "%c%d_permoff", m ? 'q' : 'a', h); s->off_perm[m][h] = (uint8_t)shop_hex(line, k, 63);
@@ -373,7 +406,7 @@ static void shop_load(void)
         }
         s->off_inf = (uint8_t)shop_hex(line, "infinite_off", 1); s->off_indiv = (uint8_t)shop_hex(line, "owncredits_off", 1);
         s->off_nodrain = (uint8_t)shop_hex(line, "nodrain_off", 1);
-        s->use_cred = (uint8_t)shop_use(line, "credits_use"); s->use_hp = (uint8_t)shop_use(line, "health_use");
+        s->use_cred = (uint8_t)shop_use(line, "credits_use"); s->use_mult = (uint8_t)shop_use(line, "coinmult_use");
         s->use_azoom = (uint8_t)shop_use(line, "a_zoom_use"); s->use_qzoom = (uint8_t)shop_use(line, "q_zoom_use");
     }
     fclose(f);
@@ -399,15 +432,16 @@ static void shop_save(void)
         for (m = 0; m < 2; m++) for (h = 0; h < 4; h++)
             ADD(" %c%d_found=%d %c%d_start=%d %c%d_perm=%d", m ? 'q' : 'a', h, s->found[m][h], m ? 'q' : 'a', h, s->start[m][h],
                 m ? 'q' : 'a', h, s->perm[m][h]);
-        ADD(" credits=%d infinite=%d owncredits=%d health=%d nodrain=%d a_zoom=%d", s->cred, s->inf, s->indiv, s->hp, s->nodrain, s->a_zoom);
+        ADD(" credits=%d infinite=%d owncredits=%d coinmult=%d nodrain=%d a_zoom=%d", s->cred, s->inf, s->indiv, s->mult, s->nodrain, s->a_zoom);
         for (h = 0; h < 4; h++) ADD(" q%d_xp=%d g4_%d=%d", h, s->xp[h], h, s->g4[h]);
         ADD(" q_zoom=%d g3_ultimate=%d g4_ultimate=%d g3_done=%d g4_done=%d defend_orb=%d", s->q_zoom, s->g3_ult, s->g4_ult,
             s->g3_done, s->g4_done, s->orb);
         for (m = 0; m < 2; m++) for (h = 0; h < 4; h++)
             ADD(" %c%d_startoff=%d %c%d_permoff=%d", m ? 'q' : 'a', h, s->off_start[m][h], m ? 'q' : 'a', h, s->off_perm[m][h]);
         for (h = 0; h < 4; h++) ADD(" g4_%doff=%d q%d_xpuse=%d", h, s->off_g4[h], h, s->use_xp[h]);
-        ADD(" infinite_off=%d owncredits_off=%d nodrain_off=%d credits_use=%d health_use=%d a_zoom_use=%d q_zoom_use=%d",
-            s->off_inf, s->off_indiv, s->off_nodrain, s->use_cred, s->use_hp, s->use_azoom, s->use_qzoom);
+        ADD(" infinite_off=%d owncredits_off=%d nodrain_off=%d credits_use=%d coinmult_use=%d a_zoom_use=%d q_zoom_use=%d",
+            s->off_inf, s->off_indiv, s->off_nodrain, s->use_cred, s->use_mult, s->use_azoom, s->use_qzoom);
+        ADD(" g3_chests=%d g3_chests_off=%d", s->g3_chests, s->off_g3chests);
         #undef ADD
         fprintf(f, "%s check=%016llx\n", line, (unsigned long long)shop_check(line, (size_t)n));
     }
@@ -416,7 +450,7 @@ static void shop_save(void)
 /* the bytes a seat's upgrades travel as (online) and are read from: 0-3 Arcade start masks by hero, 4-7 Arcade
    permanent, 8-11 Quest start, 12-15 Quest permanent, 16 credit tier, 17 infinite, 18 own credits, 19 health tier,
    20 no drain, 21 Arcade zoom, 22-25 XP tier by hero, 26 Quest zoom, 27-30 GAUNTLET IV items by hero, 31 bit 0/1 =
-   GAUNTLET III / IV Ultimate bought */
+   GAUNTLET III / IV Ultimate bought, bits 2-5 the screen options, bit 6 GAUNTLET III UNLOCKED CHESTS (on) */
 enum { SB_START = 0, SB_PERM = 4, SB_QSTART = 8, SB_QPERM = 12, SB_CRED = 16, SB_INF, SB_INDIV, SB_HP, SB_NODRAIN, SB_AZOOM,
        SB_XP = 22, SB_QZOOM = 26, SB_G4 = 27, SB_ULT = 31 };
 #define SHOP_MIN(a, b) (uint8_t)((a) < (b) ? (a) : (b))
@@ -431,8 +465,8 @@ static void shop_pack(const ShopProf *s, uint8_t *b)
         b[SB_XP + h] = SHOP_MIN(s->xp[h], s->use_xp[h]); b[SB_G4 + h] = s->g4[h] & ~s->off_g4[h];
     }
     b[SB_CRED] = SHOP_MIN(s->cred, s->use_cred); b[SB_INF] = s->inf && !s->off_inf; b[SB_INDIV] = s->indiv && !s->off_indiv;
-    b[SB_HP] = SHOP_MIN(s->hp, s->use_hp); b[SB_NODRAIN] = s->nodrain && !s->off_nodrain;
-    b[SB_AZOOM] = SHOP_MIN(s->a_zoom, s->use_azoom); b[SB_QZOOM] = SHOP_MIN(s->q_zoom, s->use_qzoom); b[SB_ULT] = (uint8_t)(s->g3_ult | s->g4_ult << 1 | host_widescreen() << 2 | host_compact_panel() << 3 | host_screen_wrap() << 4);
+    b[SB_HP] = SHOP_MIN(s->mult, s->use_mult);   /* (the coin multiplier level) */ b[SB_NODRAIN] = s->nodrain && !s->off_nodrain;
+    b[SB_AZOOM] = SHOP_MIN(s->a_zoom, s->use_azoom); b[SB_QZOOM] = SHOP_MIN(s->q_zoom, s->use_qzoom); b[SB_ULT] = (uint8_t)(s->g3_ult | s->g4_ult << 1 | host_widescreen() << 2 | host_compact_panel() << 3 | host_screen_wrap() << 4 | host_split_screen() << 5 | ((s->g3_chests && !s->off_g3chests) || getenv("G4CHESTFREE")) << 6);   /* (G4CHESTFREE=1: test aid) */
 }
 void mods_shop_mine(uint8_t *out) { shop_load(); shop_pack(&shop_p[0], out); }   /* before going online: Player 1 */
 static int ultimate(void);
@@ -582,12 +616,13 @@ static void shop_line(char *o, const char *name, long price)   /* name left, pri
 }
 typedef struct { char text[SHOP_W + 1]; int kind, arg; long price; } ShopItem;   /* kind 0 = information only */
 enum { SI_NONE, SI_START, SI_PERM, SI_CRED, SI_INF, SI_INDIV, SI_HP, SI_NODRAIN, SI_XP, SI_G3ULT, SI_G4ULT, SI_G4, SI_OPEN, SI_ZOOM,
-       SI_T_START, SI_T_PERM, SI_T_XP, SI_T_CRED, SI_T_INF, SI_T_INDIV, SI_T_HP, SI_T_NODRAIN, SI_T_ZOOM, SI_T_G4 };   /* SI_T_: ON/OFF */
+       SI_G3CHEST, SI_T_START, SI_T_PERM, SI_T_XP, SI_T_CRED, SI_T_INF, SI_T_INDIV, SI_T_HP, SI_T_NODRAIN, SI_T_ZOOM, SI_T_G4,
+       SI_T_G3CHEST };   /* SI_T_: ON/OFF */
 static void shop_zoom_item(char *b, size_t n, int tier, long *price)   /* the next zoom step (tier = owned) */
 {
     if (tier >= SHOP_ZOOM_N) { snprintf(b, n, "SEE ENTIRE MAP"); *price = -1; return; }
-    if (tier == SHOP_ZOOM_N - 1) { snprintf(b, n, "SEE ENTIRE MAP"); *price = 5000000; return; }
-    snprintf(b, n, "ZOOM OUT %d%%", 5 * (tier + 1)); *price = 1250000 + 50000L * tier;
+    if (tier == SHOP_ZOOM_N - 1) { snprintf(b, n, "SEE ENTIRE MAP"); *price = 25000000; return; }
+    snprintf(b, n, "ZOOM OUT %d%%", 5 * (tier + 1)); *price = 6250000 + 250000L * tier;   /* (x5 2026-12-04, user: SEE ENTIRE MAP made potion users too strong) */
 }
 static int shop_items(const ShopProf *s, int mode, int div, int hero, ShopItem *it)   /* -> count */
 {
@@ -616,8 +651,8 @@ static int shop_items(const ShopProf *s, int mode, int div, int hero, ShopItem *
         else if (!s->inf) ADD("INFINITE CREDITS", SI_INF, 0, 10000000);
         else ADD("INFINITE CREDITS", SI_NONE, 0, -1);
         ADD("OWN CREDITS", s->indiv ? SI_NONE : SI_INDIV, 0, s->indiv ? -1 : 500000);
-        if (s->hp < SHOP_HP_N) { snprintf(b, sizeof b, "START %dHP", shop_hp_value[s->hp]); ADD(b, SI_HP, 0, shop_hp_price[s->hp]); }
-        else ADD("START 50000HP", SI_NONE, 0, -2);
+        if (s->mult < SHOP_MULT_N) { snprintf(b, sizeof b, "COIN MULTIPLIER x%d", shop_mult_value[s->mult]); ADD(b, SI_HP, 0, shop_mult_price[s->mult]); }
+        else ADD("COIN MULTIPLIER x8", SI_NONE, 0, -2);
         ADD("NO HEALTH DRAIN", s->nodrain ? SI_NONE : SI_NODRAIN, 0, s->nodrain ? -1 : 100000000);
         {   long pr; shop_zoom_item(b, sizeof b, s->a_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 0, pr); }
         return n;
@@ -625,6 +660,7 @@ static int shop_items(const ShopProf *s, int mode, int div, int hero, ShopItem *
     if (mode == 1 && div == 4) {                         /* QUEST MODE UPGRADES (zoom) */
         char b[32]; long pr; shop_zoom_item(b, sizeof b, s->q_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 1, pr); return n; }
     if (mode == 1 && div == 5) {                         /* GAUNTLET III */
+        ADD("UNLOCKED CHESTS", s->g3_chests ? SI_NONE : SI_G3CHEST, 0, s->g3_chests ? -1 : 3000000);   /* (user 2026-12-08) */
         if (s->g3_ult) ADD("ULTIMATE CHALLENGE", SI_NONE, 0, -1);
         else if (s->g3_done == 15) ADD("ULTIMATE CHALLENGE", SI_G3ULT, 0, 1000000);
         else { ADD("ULTIMATE CHALLENGE:", SI_NONE, 0, 0); ADD(" FINISH WITH ALL 4", SI_NONE, 0, 0); ADD(" HEROES FIRST", SI_NONE, 0, 0); }
@@ -653,7 +689,7 @@ static void shop_level_name(char *b, size_t n, int kind, int t)   /* an owned le
 {
     switch (kind) {
     case SI_T_CRED: snprintf(b, n, "CREDITS %d", 9 + t); break;
-    case SI_T_HP: snprintf(b, n, "START %dHP", shop_hp_value[t - 1]); break;
+    case SI_T_HP: snprintf(b, n, "COIN MULTIPLIER x%d", shop_mult_value[t - 1]); break;
     case SI_T_XP: snprintf(b, n, "XP +%d%%", shop_xp_value[t - 1]); break;
     default: if (t >= SHOP_ZOOM_N) snprintf(b, n, "SEE ENTIRE MAP"); else snprintf(b, n, "ZOOM OUT %d%%", 5 * t); break;
     }
@@ -682,11 +718,13 @@ static int shop_toggles(const ShopProf *s, int mode, int div, int hero, ShopItem
         if (s->cred) LEVEL(SI_T_CRED, 0, s->cred, s->use_cred);
         if (s->inf) TOG("INFINITE CREDITS", SI_T_INF, 0, !s->off_inf);
         if (s->indiv) TOG("OWN CREDITS", SI_T_INDIV, 0, !s->off_indiv);
-        if (s->hp) LEVEL(SI_T_HP, 0, s->hp, s->use_hp);
+        if (s->mult) LEVEL(SI_T_HP, 0, s->mult, s->use_mult);
         if (s->nodrain) TOG("NO HEALTH DRAIN", SI_T_NODRAIN, 0, !s->off_nodrain);
         if (s->a_zoom) LEVEL(SI_T_ZOOM, 0, s->a_zoom, s->use_azoom);
     } else if (mode == 1 && div == 4) {
         if (s->q_zoom) LEVEL(SI_T_ZOOM, 1, s->q_zoom, s->use_qzoom);
+    } else if (mode == 1 && div == 5) {
+        if (s->g3_chests) TOG("UNLOCKED CHESTS", SI_T_G3CHEST, 0, !s->off_g3chests);
     } else if (mode == 1 && div == 6 && hero < 0) {
         for (j = 0; j < 4; j++) INFO(shop_hero_name[j], SI_OPEN, j);
     } else if (mode == 1 && div == 6) {
@@ -709,8 +747,9 @@ static void shop_toggle(ShopProf *s, int mode, int div, int hero, const ShopItem
     case SI_T_INF: s->off_inf ^= 1; return;
     case SI_T_INDIV: s->off_indiv ^= 1; return;
     case SI_T_NODRAIN: s->off_nodrain ^= 1; return;
+    case SI_T_G3CHEST: s->off_g3chests ^= 1; return;
     case SI_T_CRED: use = &s->use_cred; owned = s->cred; break;
-    case SI_T_HP: use = &s->use_hp; owned = s->hp; break;
+    case SI_T_HP: use = &s->use_mult; owned = s->mult; break;
     case SI_T_XP: use = &s->use_xp[k]; owned = s->xp[k]; break;
     case SI_T_ZOOM: if (k) { use = &s->use_qzoom; owned = s->q_zoom; } else { use = &s->use_azoom; owned = s->a_zoom; } break;
     default: return;
@@ -729,10 +768,11 @@ static void shop_buy(ShopProf *s, int mode, int div, int hero, const ShopItem *i
     case SI_CRED: s->cred++; break;
     case SI_INF: s->inf = 1; break;
     case SI_INDIV: s->indiv = 1; break;
-    case SI_HP: s->hp++; break;
+    case SI_HP: s->mult++; break;
     case SI_NODRAIN: s->nodrain = 1; break;
     case SI_XP: s->xp[h]++; break;
     case SI_G3ULT: s->g3_ult = 1; break;
+    case SI_G3CHEST: s->g3_chests = 1; break;
     case SI_G4ULT: s->g4_ult = 1; break;
     case SI_G4: s->g4[h] |= (uint8_t)(1 << it->arg); break;
     case SI_ZOOM: if (it->arg) s->q_zoom++; else s->a_zoom++; break;
@@ -812,91 +852,234 @@ static void shop_run(M68K *c)
    sprite each -- so the renderer recolours them by slot (hero_recolour / hero_pack_recolour, the class from
    g4_hero_class_tab, saved and restored) and a graphics pack replaces them like in play. Animations (0x20774):
      WALK  0x35508: class*128 + facing*16 + step*4, 4 steps
-     SHOOT 0x34F08: class*256 + facing*32 + k*4, 8 frames   ($5C)
-     FIGHT 0x35308: class*128 + facing*16 + k*4, 4 frames   ($5E)
+     SHOOT 0x35308: class*128 + facing*16 + k*4, 4 frames   ($5E: set at 0x4C8E, which fires the shot)
+     FIGHT 0x34F08: class*256 + facing*32 + k*4, 8 frames   ($5C: set at 0x4720 when a monster is in reach, $16B)
+   (until 2026-12-06 the viewer had SHOOT and FIGHT the wrong way round -- user: "Elf's Shoot and Fight animations
+   are reversed")
      SPIN  0x34E08: class*64 + k*4, 16 frames, no facing    ($5A)
    Facing = the value 0x26C7E gives (0-7). Display only: offline, nothing of the game changes. */
+/* MONSTERS AND ITEMS in the viewer (user 2026-12-06: "a similar monster and item viewer to test HD packs"): after the
+   four heroes, up/down goes on to the monsters, the generators and the items, drawn from the game's own data as in a
+   level. Level start loads the sprite tiles with the plain copier 0x1FF12: VRAM 0x100.. <- 1233 tiles from *(0x42BE)
+   (0x511F6), 0xA8.. <- 88 from *(0x42BA) + 40 tiles, 0x9F.. <- the random food (9 from *(0x42EE) + (0xB8 + 9k)
+   tiles, 0x1A20E), 0x674.. <- a power-up (4 from *(0x42BA) + (16 + 4k) tiles, 0x1A244). Each monster's picture
+   routine (0x20A60..) picks a look word from a table [direction nibble * 8 + step * 2] (direction = active-low
+   U1 D2 L4 R8: 14 up, 6 up-right, 7 right, 5 down-right, 13 down, 9 down-left, 11 left, 10 up-left) ORed with the
+   palette line of its level (table [level * 2]: 0x2000/0x4000/0x6000); size word $8 (0xA00 3x3, 0x900 3x2, 0x500
+   2x2). Death: palette line 0. The thief is streamed like a hero (longs [dir * 16 + step * 4] + *(0x42F2), 9 tiles).
+   Generators 0x21BCC: 0x502 ghosts' / 0x51D the others' + table 0x21BFA[level]. Items 0x1A056/0x1A0DE/0x1A166:
+   look = ror(0x31F36[code], 3) | 0x31EDE[code]. Lines 1-3 entries 1-15 of the palette are the level's: the game's
+   base palette *(0x42C6) (0x63000, loaded by 0x1E99A) gives them while the viewer is open. */
+typedef struct { const char *name; uint32_t tab, pal; uint16_t size; uint8_t kind; } MvAct;   /* kind 0 look table, 1 thief */
+typedef struct { const char *name; int nact; MvAct act[3]; } MvSub;
+static const MvSub mv_subs[] = {
+    {"GHOST",    1, {{"WALK", 0x20B68, 0x20B02, 0xA00, 0}}},
+    {"GRUNT",    2, {{"WALK", 0x20CAA, 0x20C44, 0xA00, 0}, {"FIGHT", 0x20DD2, 0x20D6C, 0xA00, 0}}},
+    {"DEMON",    3, {{"WALK", 0x20F0A, 0x20EA4, 0xA00, 0}, {"FIGHT", 0x21028, 0x20FC2, 0xA00, 0}, {"FIRE", 0x21146, 0x210E0, 0xA00, 0}}},
+    {"SORCERER", 2, {{"WALK", 0x212AC, 0x21246, 0xA00, 0}, {"FIGHT", 0x213CA, 0x21364, 0xA00, 0}}},
+    {"LOBBER",   2, {{"WALK", 0x21508, 0x214A2, 0x900, 0}, {"THROW", 0x2162C, 0x215C6, 0x900, 0}}},
+    {"DEATH",    2, {{"WALK", 0x216EC, 0, 0xA00, 0}, {"FIGHT", 0x21792, 0, 0xA00, 0}}},
+    {"THIEF",    3, {{"WALK", 0x21844, 0, 0xA00, 1}, {"ACTION 2", 0x2196C, 0, 0xA00, 1}, {"ACTION 3", 0x21A94, 0, 0xA00, 1}}},
+    {"GENERATORS", 2, {{"GHOSTS", 0x502, 0x21BFA, 0xA00, 2}, {"OTHERS", 0x51D, 0x21BFA, 0xA00, 2}}},
+    {"ITEMS",    1, {{"", 0, 0, 0, 3}}},
+};
+enum { MV_N = (int)(sizeof mv_subs / sizeof mv_subs[0]), MV_DYN = 0x5D1 };   /* (free VRAM tiles 0x5D1-0x5FD: streamed pictures) */
+static const uint8_t mv_dir[8] = {14, 6, 7, 5, 13, 9, 11, 10};
+typedef struct { const char *name; int code, food, power; } MvItem;
+static const MvItem mv_items[] = {
+    {"KEY", 0x1B, -1, -1}, {"TREAS.1", 0x1E, -1, -1}, {"TREAS.2", 0x1C, -1, -1}, {"INVIS.", 0x1D, -1, -1},
+    {"POTION", 0x23, -1, -1}, {"POTION2", 0x24, -1, -1}, {"FOOD 1", 0x22, 0, -1}, {"FOOD 2", 0x22, 1, -1},
+    {"FOOD 3", 0x22, 2, -1}, {"CIDER", 0x25, -1, -1}, {"LOOT", 0x1F, -1, -1}, {"MAGIC", 0x26, -1, 0},
+    {"SHOT PW", 0x27, -1, 1}, {"SHOT SP", 0x28, -1, 2}, {"FIGHT", 0x29, -1, 3}, {"ARMOR", 0x2A, -1, 4}, {"SPEED", 0x2B, -1, 5},
+};
+enum { MV_NITEMS = (int)(sizeof mv_items / sizeof mv_items[0]) };
+static void mv_copy(uint8_t *vram, int tile, uint32_t src, int n) { memcpy(vram + 32 * (tile & 0x7FF), g4_mem + (src & 0xFFFFFF), 32u * (uint32_t)n); host_plain_src(tile, src & 0xFFFFFF, n); }
+static void mv_level_tiles(uint8_t *vram)                /* the sprite tiles a level loads (see above) */
+{
+    mv_copy(vram, 0x0A8, rd32(0x0042BA) + 40 * 32, 88);
+    mv_copy(vram, 0x100, rd32(0x0042BE), 1233);
+}
+static void mv_palette(void)                             /* the level's colours of lines 1-3, entries 1-15 (base palette;
+                                                            monsters use 8-15 too: grunts 9-14, per level) */
+{
+    uint32_t p = rd32(0x0042C6); int l, i;
+    for (l = 1; l < 4; l++) for (i = 1; i < 16; i++) host_cram_set(l * 16 + i, rd16(p + 2u * (uint32_t)(l * 16 + i)));
+}
+/* the picture of slot k (0-2): look word and size; streamed tiles copied to MV_DYN + 9k */
+static void mv_frame(uint8_t *vram, int sub, int act, int face, int step, int k, uint16_t *look, uint16_t *size)
+{
+    const MvAct *a = &mv_subs[sub].act[act];
+    *size = a->size;
+    switch (a->kind) {
+    case 0:
+        *look = (uint16_t)(rd16(a->tab + (uint32_t)(mv_dir[face] * 8 + step * 2)) | (a->pal ? rd16(a->pal + 2u * (uint32_t)k) : 0));
+        break;
+    case 1:
+        mv_copy(vram, MV_DYN + 9 * k, rd32(a->tab + (uint32_t)(mv_dir[face] * 16 + step * 4)) + rd32(0x0042F2), 9);
+        *look = (uint16_t)(MV_DYN + 9 * k);
+        break;
+    case 2:
+        *look = (uint16_t)(a->tab + rd16(a->pal + 2u * (uint32_t)k));
+        break;
+    default: {
+        const MvItem *it;
+        if (face * 3 + k >= MV_NITEMS) { *size = 0; break; }
+        it = &mv_items[face * 3 + k];
+        uint16_t w = rd16(0x031F36 + 2u * (uint32_t)it->code);
+        *look = (uint16_t)(((w >> 3) | (w << 13)) | rd16(0x031EDE + 2u * (uint32_t)it->code));
+        *size = (it->code == 0x1B || it->code == 0x23 || it->code == 0x24 || it->power >= 0) ? 0x500 : 0xA00;
+        if (it->food >= 0) {                              /* the random food's tiles (0x1A20E) */
+            mv_copy(vram, MV_DYN + 9 * k, rd32(0x0042EE) + 32u * (uint32_t)(0xB8 + 9 * it->food), 9);
+            *look = (uint16_t)((*look & 0xF800) | (MV_DYN + 9 * k));
+        } else if (it->power >= 0) {                      /* a power-up's tiles (0x1A244) */
+            mv_copy(vram, MV_DYN + 9 * k, rd32(0x0042BA) + 32u * (uint32_t)(16 + 4 * it->power), 4);
+            *look = (uint16_t)((*look & 0xF800) | (MV_DYN + 9 * k));
+        }
+    } }
+}
 static void hero_viewer(M68K *c)
 {
     extern int16_t g4_hero_class_tab[4];
     static const char *const cls_name[4] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF"};
     static const char *const act_name[4] = {"WALK", "SHOOT", "FIGHT", "SPIN"};
     static const char *const col_name[4] = {"RED", "BLUE", "YELLOW", "GREEN"};
+    static const char *const lvl_name[3] = {"LEVEL 1", "LEVEL 2", "LEVEL 3"};
     static const int col_x[4] = {1, 7, 13, 20};             /* the colour names' columns (heroes above them) */
-    static uint32_t rec, ln[5], lc[4];
-    static int cls, act, face;
-    int16_t keep_tab[4]; int k, redraw = 1, t = 0, quit = 0;
-    uint8_t keep_vram[4 * 288];
+    static const int mv_x[3] = {2, 10, 18};                 /* monsters / items: three columns */
+    static uint32_t rec, ln[5], lc[4], ll[3];
+    static int cls, act, face;                               /* cls 0-3 heroes, 4.. mv_subs */
+    int16_t keep_tab[4]; int k, redraw = 1, t = 0, quit = 0, hv_step = -1;
+    uint16_t keep_cram[64];
+    static uint8_t keep_vram[0x10000];
     uint8_t *vram = host_vram();
     if (!rec) {
-        uint32_t tt = put_string("HERO VIEWER");
+        uint32_t tt = put_string("HERO & MONSTER VIEWER");
         rec = here; for (k = 0; k < 24; k++) wr8(here++, rd8(0x039766 + (uint32_t)k)); wr32(rec + 8, tt);
         wr16(rec + 12, 0xFFFF);                           /* no box: its border tiles are in VRAM tiles 0-35, the
                                                              players' slots the heroes are drawn from */
         for (k = 0; k < 5; k++) ln[k] = shop_str(24);
         for (k = 0; k < 4; k++) lc[k] = put_string(col_name[k]);
+        for (k = 0; k < 3; k++) ll[k] = shop_str(8);
     }
     for (k = 0; k < 4; k++) keep_tab[k] = g4_hero_class_tab[k];
+    for (k = 0; k < 64; k++) keep_cram[k] = host_cram(k);
     memcpy(keep_vram, vram, sizeof keep_vram);
+    mv_level_tiles(vram);                                 /* (VRAM 0x9F-0x5FD: not used by these menus' text) */
     while (!quit) {
-        int d0;
+        int d0, mon = cls >= 4, sub = cls - 4, nact = mon ? mv_subs[sub].nact : 4;
+        {   /* test aid G4HEROVIEW="subject,act,face,step;..." (0-based; subject 0-3 heroes, 4.. monsters/items): each
+               held 4 frames (logged), then back */
+            static int hv_n = -1, hv_c[64][4];
+            if (hv_n < 0) { const char *e = getenv("G4HEROVIEW"); hv_n = 0;
+                while (e && *e && hv_n < 64 && sscanf(e, "%d,%d,%d,%d", &hv_c[hv_n][0], &hv_c[hv_n][1], &hv_c[hv_n][2], &hv_c[hv_n][3]) == 4) {
+                    hv_n++; e = strchr(e, ';'); if (e) e++; } }
+            if (hv_n > 0) {
+                int i = t / 4;
+                if (i >= hv_n) { quit = 1; hv_step = 0; }
+                else { if (cls != hv_c[i][0] || act != hv_c[i][1] || face != hv_c[i][2]) redraw = 1;
+                    cls = hv_c[i][0] % (4 + MV_N); act = hv_c[i][1]; face = hv_c[i][2]; hv_step = hv_c[i][3];
+                    mon = cls >= 4; sub = cls - 4; nact = mon ? mv_subs[sub].nact : 4; if (act >= nact) act = 0;
+                    if (t % 4 == 0) fprintf(stderr, "heroview f%ld #%d cls %d act %d face %d step %d\n", cur_frame, i, cls, act, face, hv_step); }
+            }
+        }
         if (redraw) {
             char b[40];
             JSR(c, 0x0FD020, 0x020496); JSR(c, 0x0FD020, 0x01CE30);   /* wait a frame, clear the screen */
             c->a[7] -= 4; wr32(c->a[7], rec); JSR(c, 0x0FD020, 0x01CCFA); c->a[7] += 4;
 #define HV_LINE(i, ...) do { char t_[40]; int n_; snprintf(t_, sizeof t_, __VA_ARGS__); n_ = (int)strlen(t_);                 snprintf(b, sizeof b, "%*s%s", (24 - n_) / 2, "", t_); shop_set(ln[i], 24, b); } while (0)   /* centred in 24 */
-            HV_LINE(0, "< %s >", cls_name[cls]);
-            HV_LINE(1, "%s", act_name[act]);
-            if (act == 3) HV_LINE(2, " "); else HV_LINE(2, "FACING %d", face + 1);
-            HV_LINE(3, "UP/DOWN HERO  L/R TURN");
+            HV_LINE(0, "< %s >", mon ? mv_subs[sub].name : cls_name[cls]);
+            if (mon && mv_subs[sub].act[0].kind == 3) { HV_LINE(1, "PAGE %d OF %d", face + 1, (MV_NITEMS + 2) / 3); HV_LINE(2, " "); }
+            else {
+                HV_LINE(1, "%s", mon ? mv_subs[sub].act[act].name : act_name[act]);
+                if ((!mon && act == 3) || (mon && mv_subs[sub].act[act].kind == 2)) HV_LINE(2, " "); else HV_LINE(2, "FACING %d", face + 1);
+            }
+            HV_LINE(3, "%s", mon && mv_subs[sub].act[0].kind == 3 ? "UP/DOWN PICK  L/R MORE" : "UP/DOWN PICK  L/R TURN");
             HV_LINE(4, "A/C ACTION  B BACK");
 #undef HV_LINE
             for (k = 0; k < 5; k++) {
                 M68K s2 = *c;
-                SETW(c->d[1], k == 0 ? 1 : 2); SETW(c->d[2], 1); SETW(c->d[3], (uint16_t)(k < 3 ? 0x0B + k : 0x0C + k)); c->a[1] = ln[k];
+                SETW(c->d[1], k == 0 && !mon ? 1 : 2); SETW(c->d[2], 1);   /* (monsters: line 1 holds their colours) */ SETW(c->d[3], (uint16_t)(k < 3 ? 0x0B + k : 0x0C + k)); c->a[1] = ln[k];
                 JSR(c, 0x0FD020, 0x01D0F2);
                 s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2;
             }
-            for (k = 0; k < 4; k++) {
+            for (k = 0; k < (mon ? 3 : 4); k++) {
                 M68K s2 = *c;
-                SETW(c->d[1], 2); SETW(c->d[2], (uint16_t)col_x[k]); SETW(c->d[3], 24); c->a[1] = lc[k];
+                if (mon) {
+                    const char *nm = mv_subs[sub].act[0].kind == 3 ? (face * 3 + k < MV_NITEMS ? mv_items[face * 3 + k].name : "") : lvl_name[k];
+                    char nb[12]; int n = (int)strlen(nm);
+                    snprintf(nb, sizeof nb, "%*s%s", (8 - n) / 2, "", nm); shop_set(ll[k], 8, nb);
+                    c->a[1] = ll[k]; SETW(c->d[2], (uint16_t)mv_x[k]);
+                } else { c->a[1] = lc[k]; SETW(c->d[2], (uint16_t)col_x[k]); }
+                SETW(c->d[1], 2); SETW(c->d[3], 24);
                 JSR(c, 0x0FD020, 0x01D0F2);
                 s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2;
             }
             redraw = 0;
         }
-        for (k = 0; k < 4; k++) g4_hero_class_tab[k] = (int16_t)cls;   /* each slot shows the class in its colour */
         {   uint32_t off, src, sat = (uint32_t)(host_vdp_reg(5) & 0x7E) << 9;
-            for (k = 0; k < 4; k++) {
-                switch (act) {
-                case 0: off = 0x35508 + (uint32_t)(cls * 128 + face * 16 + ((t >> 3) & 3) * 4); break;
-                case 1: off = 0x34F08 + (uint32_t)(cls * 256 + face * 32 + ((t >> 2) & 7) * 4); break;
-                case 2: off = 0x35308 + (uint32_t)(cls * 128 + face * 16 + ((t >> 3) & 3) * 4); break;
-                default: off = 0x34E08 + (uint32_t)(cls * 64 + ((t >> 2) & 15) * 4); break;
+            if (!mon) {
+                for (k = 0; k < 4; k++) g4_hero_class_tab[k] = (int16_t)cls;   /* each slot shows the class in its colour */
+                for (k = 0; k < 4; k++) {
+                    switch (act) {
+                    case 0: off = 0x35508 + (uint32_t)(cls * 128 + face * 16 + (hv_step >= 0 ? hv_step : (t >> 3) & 3) * 4); break;
+                    case 1: off = 0x35308 + (uint32_t)(cls * 128 + face * 16 + (hv_step >= 0 ? hv_step : (t >> 3) & 3) * 4); break;
+                    case 2: off = 0x34F08 + (uint32_t)(cls * 256 + face * 32 + (hv_step >= 0 ? hv_step : (t >> 2) & 7) * 4); break;
+                    default: off = 0x34E08 + (uint32_t)(cls * 64 + (hv_step >= 0 ? hv_step : (t >> 2) & 15) * 4); break;
+                    }
+                    src = rd32(off) + rd32(0x0042F6);
+                    memcpy(vram + 9 * 32 * k, g4_mem + (src & 0xFFFFFF), 288);
+                    host_hero_src(9 * k, src & 0xFFFFFF, 0);          /* (the pack's per-frame hero pictures) */
+                    {   uint8_t *e = vram + sat + 8u * (uint32_t)k;
+                        int x = 8 * col_x[k] + 4 * (int)strlen(col_name[k]) - 12 + 128, y = 24 * 8 - 28 + 128, a = 9 * k;
+                        e[0] = (uint8_t)(y >> 8); e[1] = (uint8_t)y; e[2] = 0x0A; e[3] = (uint8_t)(k < 3 ? k + 1 : 0);
+                        e[4] = (uint8_t)(0x80 | a >> 8); e[5] = (uint8_t)a; e[6] = (uint8_t)(x >> 8); e[7] = (uint8_t)x;
+                    }
                 }
-                src = rd32(off) + rd32(0x0042F6);
-                memcpy(vram + 9 * 32 * k, g4_mem + (src & 0xFFFFFF), 288);
-                {   uint8_t *e = vram + sat + 8u * (uint32_t)k;
-                    int x = 8 * col_x[k] + 4 * (int)strlen(col_name[k]) - 12 + 128, y = 24 * 8 - 28 + 128, a = 9 * k;
-                    e[0] = (uint8_t)(y >> 8); e[1] = (uint8_t)y; e[2] = 0x0A; e[3] = (uint8_t)(k < 3 ? k + 1 : 0);
-                    e[4] = (uint8_t)(0x80 | a >> 8); e[5] = (uint8_t)a; e[6] = (uint8_t)(x >> 8); e[7] = (uint8_t)x;
+            } else {
+                int step = hv_step >= 0 ? hv_step : (t >> 3) & 3;
+                for (k = 0; k < 4; k++) g4_hero_class_tab[k] = keep_tab[k];
+                for (k = 0; k < 4; k++) host_hero_src(9 * k, 0, 0);
+                mv_palette();
+                for (k = 0; k < 4; k++) {
+                    uint8_t *e = vram + sat + 8u * (uint32_t)k;
+                    uint16_t look = 0, size = 0;
+                    if (k < 3) mv_frame(vram, sub, act, face, step, k, &look, &size);
+                    if (k == 3 || !size) { memset(e, 0, 8); if (k < 3) e[3] = (uint8_t)(k + 1); continue; }
+                    {   int w = ((size >> 10) & 3) + 1, h = ((size >> 8) & 3) + 1;
+                        int x = 8 * mv_x[k] + 32 - 4 * w + 128, y = 24 * 8 - 4 - 8 * h + 128;
+                        e[0] = (uint8_t)(y >> 8); e[1] = (uint8_t)y; e[2] = (uint8_t)(size >> 8); e[3] = (uint8_t)(k < 2 ? k + 1 : 0);
+                        e[4] = (uint8_t)(0x80 | look >> 8); e[5] = (uint8_t)look; e[6] = (uint8_t)(x >> 8); e[7] = (uint8_t)x;
+                    }
                 }
             }
         }
         JSR(c, 0x0FD020, 0x024792); d0 = (int)(c->d[0] & 0xFF);
-        if (!(d0 & 0x01)) { cls = (cls + 3) & 3; redraw = 1; shop_sound(c, 0x3A); }
-        else if (!(d0 & 0x02)) { cls = (cls + 1) & 3; redraw = 1; shop_sound(c, 0x3A); }
-        else if (!(d0 & 0x04)) { face = (face + 7) & 7; redraw = 1; }
-        else if (!(d0 & 0x08)) { face = (face + 1) & 7; redraw = 1; }
+        if (getenv("G4HEROVIEW")) d0 = 0xFF;                     /* (scripted: the list drives it) */
+        if (!(d0 & 0x01) || !(d0 & 0x02)) {
+            int was_mon = mon;
+            cls = (cls + (!(d0 & 0x01) ? 4 + MV_N - 1 : 1)) % (4 + MV_N);
+            if ((cls >= 4) != was_mon) { act = 0; face = 0; }
+            if (cls >= 4 && act >= mv_subs[cls - 4].nact) act = 0;
+            if (cls >= 4 && mv_subs[cls - 4].act[0].kind == 3) face = 0;
+            if (cls < 4 && was_mon) for (k = 0; k < 64; k++) host_cram_set(k, keep_cram[k]);
+            redraw = 1; shop_sound(c, 0x3A);
+        }
+        else if (!(d0 & 0x04) || !(d0 & 0x08)) {
+            int n = mon && mv_subs[sub].act[0].kind == 3 ? (MV_NITEMS + 2) / 3 : 8;
+            face = (face + (!(d0 & 0x04) ? n - 1 : 1)) % n; redraw = 1;
+        }
         else if (!(d0 & 0x80) || !(d0 & 0x20)) quit = 1;            /* Start or B: back */
-        else if (~d0 & 0x50) { act = (act + 1) & 3; t = 0; redraw = 1; shop_sound(c, 0x3A); }
+        else if (~d0 & 0x50) { act = (act + 1) % nact; t = 0; redraw = 1; shop_sound(c, 0x3A); }
         if (!quit) { JSR(c, 0x0FD020, 0x020496); t++; }
         if (getenv("G4VIEWLOG") && t % 60 == 1) fprintf(stderr, "viewer: class %d action %d facing %d\n", cls, act, face);
     }
     {   uint32_t sat = (uint32_t)(host_vdp_reg(5) & 0x7E) << 9;   /* the sprites off again */
         memset(vram + sat, 0, 32);
+        memcpy(keep_vram + sat, vram + sat, 32);
     }
     memcpy(vram, keep_vram, sizeof keep_vram);
+    for (k = 0; k < 64; k++) host_cram_set(k, keep_cram[k]);
+    for (k = 0; k < 4; k++) host_hero_src(9 * k, 0, 0);
     for (k = 0; k < 4; k++) g4_hero_class_tab[k] = keep_tab[k];
     shop_sound(c, 0x3B);
 }
@@ -907,6 +1090,466 @@ static void hero_viewer(M68K *c)
    each cell; Left/Right: white, red, green, blue). A or C: the next test; B or Start: back. Drawn in the game's
    own terms (plane B cells from tiles 1-20, the game's text drawer on plane A), so a graphics pack's font shows
    in the Alpha Test; VRAM is restored afterwards. */
+/* STATISTICS (user 2026-12-04: Gauntlet II's service-mode Statistics page, with its per-player histograms; the coin
+   multiplier and speech switch were left out -- Voice volume 0 already silences speech). Counted on this computer
+   (statistics.cfg next to the game; online every copy counts for itself; display only, the game never reads it):
+   coins each player put in (their coin counter $D0 going up), minutes with 0-4 heroes in play (0 = menus and attract),
+   games (someone joining when nobody had: $68), and each player's coins by level, in bands of 10 levels. */
+static struct { long coins[4], frames[5], games, hist[4][10]; } stv;
+static int stv_loaded, stv_dirty; static uint16_t stv_prev[4]; static int stv_joined;
+static void stats_path(char *o, size_t n) { snprintf(o, n, "%sstatistics.cfg", mods_base); }
+static void stats_load(void)
+{
+    char path[1100], line[256]; FILE *f; int p, k;
+    stv_loaded = 1;
+    stats_path(path, sizeof path);
+    if (!(f = fopen(path, "r"))) return;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "coins=%ld,%ld,%ld,%ld", &stv.coins[0], &stv.coins[1], &stv.coins[2], &stv.coins[3]) == 4) continue;
+        if (sscanf(line, "frames=%ld,%ld,%ld,%ld,%ld", &stv.frames[0], &stv.frames[1], &stv.frames[2], &stv.frames[3], &stv.frames[4]) == 5) continue;
+        if (sscanf(line, "games=%ld", &stv.games) == 1) continue;
+        if (sscanf(line, "hist%d=", &p) == 1 && p >= 0 && p < 4) {
+            const char *q = strchr(line, '=') + 1;
+            for (k = 0; k < 10 && *q; k++) { stv.hist[p][k] = atol(q); while (*q && *q != ',') q++; if (*q) q++; }
+        }
+    }
+    fclose(f);
+}
+static void stats_save(void)
+{
+    char path[1100]; FILE *f; int p, k;
+    if (getenv("G4NOSTATS")) return;                     /* (scripted tests: G4NOSTATS=1 keeps the file as it is) */
+    stats_path(path, sizeof path);
+    if (!(f = fopen(path, "w"))) return;
+    fprintf(f, "coins=%ld,%ld,%ld,%ld\nframes=%ld,%ld,%ld,%ld,%ld\ngames=%ld\n", stv.coins[0], stv.coins[1], stv.coins[2], stv.coins[3],
+            stv.frames[0], stv.frames[1], stv.frames[2], stv.frames[3], stv.frames[4], stv.games);
+    for (p = 0; p < 4; p++) { fprintf(f, "hist%d=", p); for (k = 0; k < 10; k++) fprintf(f, "%ld%s", stv.hist[p][k], k < 9 ? "," : "\n"); }
+    fclose(f);
+    stv_dirty = 0;
+}
+static void stats_tick(int playing)                      /* every frame (mods_after_vblank) */
+{
+    static long n; int p, joined = 0, heroes = 0;
+    if (!stv_loaded) stats_load();
+    for (p = 0; p < 4; p++) {
+        uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p; uint16_t cn = rd16(pl + 0xD0);
+        if (rd8(pl + 0x68)) joined = 1;
+        if (cn > stv_prev[p] && cn - stv_prev[p] < 100 && rd16(0xFFE838) == 0) {   /* coins: Arcade's counter */
+            int lv = rd16(0xFFE760), band = lv < 1 ? 0 : (lv - 1) / 10;
+            stv.coins[p] += cn - stv_prev[p]; stv.hist[p][band > 9 ? 9 : band] += cn - stv_prev[p]; stv_dirty = 1;
+        }
+        stv_prev[p] = cn;
+    }
+    if (joined && !stv_joined) { stv.games++; stv_dirty = 1; }
+    stv_joined = joined;
+    if (playing) { heroes = (int16_t)rd16(0xFF0B60) + 1; if (heroes < 0) heroes = 0; if (heroes > 4) heroes = 4; }
+    stv.frames[heroes]++;
+    if (playing) stv_dirty = 1;
+    if (++n % 1800 == 0 && (stv_dirty || n % 18000 == 0)) stats_save();   /* (every 30 s when changed; menu time every 5 min) */
+}
+static uint32_t stv_line[28];                            /* the screen's lines (strings rewritten in place) */
+static void stv_put(M68K *c, int pal, int col, int row, const char *t)
+{
+    int i, n = (int)strlen(t);
+    if (!stv_line[0]) for (i = 0; i < 28; i++) stv_line[i] = put_string("                                        ");
+    if (n > 40 - col) n = 40 - col;
+    for (i = 0; i < n; i++) wr8(stv_line[row] + (uint32_t)i, (uint8_t)t[i]);
+    wr8(stv_line[row] + (uint32_t)n, 0);
+    {   M68K s2 = *c;
+        SETW(c->d[1], (uint16_t)pal); SETW(c->d[2], (uint16_t)col); SETW(c->d[3], (uint16_t)row); c->a[1] = stv_line[row];
+        JSR(c, 0x0FD020, 0x01D0F2);
+        s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2; }
+}
+static void stats_draw(M68K *c, int cols, int page, int ask)
+{
+    char b[64]; int p, k, l = cols >= 40 ? 6 : 2;
+    long coins = stv.coins[0] + stv.coins[1] + stv.coins[2] + stv.coins[3], play = stv.frames[1] + stv.frames[2] + stv.frames[3] + stv.frames[4];
+    if (page == 0) {
+        stv_put(c, 1, cols / 2 - 5, 1, "Statistics");
+        for (p = 0; p < 4; p++) { snprintf(b, sizeof b, "Plyr %d Coins  : %ld", p + 1, stv.coins[p]); stv_put(c, 1, l, 4 + p, b); }
+        for (k = 0; k < 5; k++) { snprintf(b, sizeof b, "%d Plyr Mins   : %ld", k, stv.frames[k] / 3600); stv_put(c, 1, l, 8 + k, b); }
+        snprintf(b, sizeof b, "Total Games   : %ld", stv.games); stv_put(c, 1, l, 13, b);
+        snprintf(b, sizeof b, "Total Coins   : %ld", coins); stv_put(c, 1, l, 15, b);
+        if (coins) snprintf(b, sizeof b, "Avg Time/Coin : %ld:%02ld", play / coins / 3600, play / coins / 60 % 60);
+        else snprintf(b, sizeof b, "Avg Time/Coin : -");
+        stv_put(c, 1, l, 16, b);
+        if (ask) { stv_put(c, 3, l - 2, 21, "Clear all statistics?"); stv_put(c, 3, l - 2, 23, "A or C: yes   B: no"); }
+        else { stv_put(c, 2, l - 2, 21, "A or C: histograms"); stv_put(c, 2, l - 2, 23, "Up: clear statistics"); stv_put(c, 2, l - 2, 25, "B or Start: back"); }
+        return;
+    }
+    p = page - 1;
+    {   long mx = 1; int w = cols - l - 14;
+        snprintf(b, sizeof b, "Histogram for Player %d", p + 1); stv_put(c, 1, cols / 2 - 11, 1, b);
+        stv_put(c, 1, l, 4, "Levels    Coins");
+        for (k = 0; k < 10; k++) if (stv.hist[p][k] > mx) mx = stv.hist[p][k];
+        for (k = 0; k < 10; k++) {
+            int n2 = (int)(stv.hist[p][k] * w / mx), i, at;
+            if (k < 9) at = snprintf(b, sizeof b, "%3d-%-3d %6ld ", 10 * k + 1, 10 * k + 10, stv.hist[p][k]);
+            else at = snprintf(b, sizeof b, "91+     %6ld ", stv.hist[p][k]);
+            for (i = 0; i < n2 && at < 60; i++) b[at++] = '#';
+            b[at] = 0;
+            stv_put(c, 2, l, 6 + 2 * k, b);
+        }
+        stv_put(c, 2, l - 2, 26, page < 4 ? "A or C: next player   B: back" : "A or C: totals   B: back");
+    }
+}
+static int stats_input(int d0, int *page, int *ask)      /* -> -1 leave, 1 redraw, 0 nothing */
+{
+    int ac = (~d0 & 0x50) != 0, back = !(d0 & 0x80) || !(d0 & 0x20);
+    if (*ask) {
+        if (ac) { memset(&stv, 0, sizeof stv); stats_save(); }
+        if (ac || back || (~d0 & 0x0F)) { *ask = 0; return 1; }
+        return 0;
+    }
+    if (back) return -1;
+    if (ac) { *page = (*page + 1) % 5; return 1; }
+    if (*page == 0 && !(d0 & 0x01)) { *ask = 1; return 1; }
+    if (!(d0 & 0x04)) { *page = (*page + 4) % 5; return 1; }
+    if (!(d0 & 0x08)) { *page = (*page + 1) % 5; return 1; }
+    return 0;
+}
+/* REMEMBERED OPTIONS AND HIGH SCORES (user 2026-12-04: "Definitely remember the in-game options and High Scores"; reset
+   items in OPTIONS -- the shop's progress is never touched). options.cfg next to the game: the Options' values (Arcade:
+   credits $FFE788/$FFE774, difficulty $FFE786/$FFE77C, health per coin $FFE784/$FFE776/$FFE778, Reduce Text
+   $FFE78A/$FFE78F, Game Type $FFE78B/$FFE790; shared: Language $FFE791, BGM $FFE829/$FFE82A/$FFF011; Start Level,
+   Ultimate Challenge) and the four high-score tables ($FFE9BC, 4 x 10 x {3 initials, 0, score.l}). Read after the
+   power-on defaults (0x6CA, then hiscore_init 0xEA2 -- wrapped), written when they change. Online: the factory
+   settings on every copy (they must agree) and nothing written. */
+static int reset_arm[2]; static long reset_at[2];
+static uint32_t str_reset_ask, str_reset_again, str_reset_done;
+static uint8_t opt_saved[400], opt_factory[400]; static int opt_known;   /* (+ the power-on values, for Restore) */     /* the values as last read or written */
+static int troom_next = 0x68, troom_step;              /* Gauntlet II's treasure-room rotation ($904018/$904016): the
+                                                           arcade keeps it in its saved settings (0x43030 reads it at
+                                                           power-on, 0x43230 writes it back), so it goes on from game to
+                                                           game -- here in options.cfg (last 2 bytes; online: 105, step 0) */
+static void opt_path(char *o, size_t n) { snprintf(o, n, "%soptions.cfg", mods_base); }
+static const uint32_t opt_w16[] = {0xFFE788, 0xFFE774, 0xFFE786, 0xFFE77C, 0xFFE784, 0xFFE776};
+static const uint32_t opt_b8[] = {0xFFE78A, 0xFFE78F, 0xFFE78B, 0xFFE790, 0xFFE791, 0xFFE829};
+static int opt_snap(uint8_t *b)                          /* -> length */
+{
+    int n = 0, k;
+    for (k = 0; k < 6; k++) { b[n++] = (uint8_t)(rd16(opt_w16[k]) >> 8); b[n++] = (uint8_t)rd16(opt_w16[k]); }
+    for (k = 0; k < 4; k++) b[n++] = rd8(0xFFE778 + (uint32_t)k);
+    for (k = 0; k < 6; k++) b[n++] = rd8(opt_b8[k]);
+    b[n++] = (uint8_t)start_level8; b[n++] = (uint8_t)ult_on[0]; b[n++] = (uint8_t)ult_on[1];
+    for (k = 0; k < 320; k++) b[n++] = rd8(0xFFE9BC + (uint32_t)k);
+    b[n++] = (uint8_t)troom_next; b[n++] = (uint8_t)troom_step;
+    b[n++] = (uint8_t)g3_alt_music;                      /* (added 2026-12-09: last, so older files still read) */
+    return n;
+}
+static void opt_apply(const uint8_t *b, int with_scores)
+{
+    int n = 0, k;
+    for (k = 0; k < 6; k++, n += 2) wr16(opt_w16[k], (uint16_t)(b[n] << 8 | b[n + 1]));
+    for (k = 0; k < 4; k++) wr8(0xFFE778 + (uint32_t)k, b[n++]);
+    for (k = 0; k < 6; k++) wr8(opt_b8[k], b[n++]);
+    wr8(0xFFE82A, rd8(0xFFE829)); wr8(0xFFF011, (uint8_t)~rd8(0xFFE829));   /* (BGM, as its toggle 0x241F6 leaves them) */
+    start_level8 = b[n++] != 0; ult_on[0] = b[n++] != 0; ult_on[1] = b[n++] != 0;
+    if (with_scores) for (k = 0; k < 320; k++) wr8(0xFFE9BC + (uint32_t)k, b[n + k]);
+    n += 320;
+    if (with_scores == 1 && b[n] >= 0x68 && b[n] <= 0x72) { troom_next = b[n]; troom_step = b[n + 1] & 3; }
+    g3_alt_music = b[n + 2] != 0;   /* (2: a file from
+                                                           before the rotation was saved) */
+}
+static void opt_write(void)
+{
+    char path[1100]; FILE *f; int n = opt_snap(opt_saved), k;
+    opt_known = 1;
+    if (getenv("G4NOSTATS") || mods_online) return;      /* (tests; online: nothing written) */
+    opt_path(path, sizeof path);
+    if (!(f = fopen(path, "w"))) return;
+    fprintf(f, "# Ghost: the in-game options and high scores (delete this file for the factory settings)\nv1 ");
+    for (k = 0; k < n; k++) fprintf(f, "%02X", opt_saved[k]);
+    fprintf(f, "\n"); fclose(f);
+}
+static void (*orig_hiscore_init)(M68K *);
+static void hiscore_init(M68K *c)                        /* 0xEA2 (power-on, after the options' defaults 0x6CA) */
+{
+    char path[1100], line[1200]; FILE *f; uint8_t b[400]; int n, k, len;
+    orig_hiscore_init(c);
+    len = opt_snap(b); memcpy(opt_saved, b, sizeof b); memcpy(opt_factory, b, sizeof b); opt_known = 1;
+    if (!mods_enabled || mods_online || net_active || getenv("G4NOSTATS")) return;   /* (net_active: set before the first frame) */
+    opt_path(path, sizeof path);
+    if (!(f = fopen(path, "r"))) return;
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, "v1 ", 3)) {                    /* (older files are shorter: no treasure-room rotation (the
+                                                           last 3 bytes), no GIII Music (the last); those keep the
+                                                           power-on values already in b) */
+            for (k = 0, n = 0; k < len && 3 + 2 * k + 1 < (int)strlen(line); k++) { unsigned v; if (sscanf(line + 3 + 2 * k, "%2X", &v) != 1) break; b[n++] = (uint8_t)v; }
+            if (n >= len - 3) { opt_apply(b, n >= len - 1 ? 1 : 2); opt_snap(opt_saved); }
+        }
+    fclose(f);
+}
+static void opt_tick(void)                               /* every frame: written when something changed */
+{
+    uint8_t b[400];
+    if (!opt_known || mods_online || net_active || (cur_frame & 31)) return;
+    opt_snap(b);
+    if (memcmp(b, opt_saved, sizeof b)) opt_write();
+}
+static void reset_change(M68K *c, int which)             /* A or C twice (within 3 s): done */
+{
+    if (W(c->d[4])) { reset_arm[which] = 0; return; }    /* (left / right: nothing; disarms) */
+    if (!reset_arm[which] || cur_frame - reset_at[which] > 180) { reset_arm[which] = 1; reset_at[which] = cur_frame; shop_sound(c, 0x3A); return; }
+    reset_arm[which] = 2; reset_at[which] = cur_frame;
+    if (which == 0) { M68K s2 = *c; orig_hiscore_init(c); s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2; }   /* the factory
+                                                           tables (the game's own, not our wrapper: it reads the file) */
+    else {
+        int lang = rd8(0xFFE791);
+        opt_apply(opt_factory, 0);                       /* the power-on values (0x6CA), Language too */
+        if (lang != rd8(0xFFE791)) {                     /* the screen's title in the new language, as 0x241C8 */
+            M68K s2 = *c;
+            c->a[7] -= 4; wr32(c->a[7], rd8(0xFFE791) ? 0x039852u : 0x03963Eu); JSR(c, FN_RESET_CHANGE2 + 4, 0x01CCFA); c->a[7] += 4;
+            s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2;
+        }
+    }
+    opt_write();
+    shop_sound(c, 0x3B);
+}
+static void reset_hs_change(M68K *c) { reset_change(c, 0); }
+static void reset_opt_change(M68K *c) { reset_change(c, 1); }
+static void reset_draw(M68K *c, int which)               /* under the label: what A or C does now */
+{
+    uint32_t d2 = c->d[2], d3 = c->d[3], a1 = c->a[1];
+    if (!str_reset_ask) { str_reset_ask = put_string("PRESS AorC TWICE  "); str_reset_again = put_string("PRESS AorC AGAIN  "); str_reset_done = put_string("DONE              "); }
+    if (reset_arm[which] && cur_frame - reset_at[which] > 180) reset_arm[which] = 0;
+    SETW(c->d[2], W(c->d[2]) + 4); SETW(c->d[3], W(c->d[3]) + 1);
+    c->a[1] = reset_arm[which] == 1 ? str_reset_again : reset_arm[which] == 2 ? str_reset_done : str_reset_ask;
+    JSR(c, (which ? FN_RESET_DRAW2 : FN_RESET_DRAW) + 2, 0x01D0F2);
+    c->d[2] = d2; c->d[3] = d3; c->a[1] = a1;
+}
+static void reset_hs_draw(M68K *c) { reset_draw(c, 0); }
+static void reset_opt_draw(M68K *c) { reset_draw(c, 1); }
+/* SAVES (user 2026-12-04: "add a load screen to show the active saves, and give the option to delete saves"; at least
+   ten slots for Quest and ten for Record; each computer keeps only its own players' saves, and online each player may
+   load theirs into the session). saves.cfg next to the game, one line a save:
+       <kind> <class> <yyyy-mm-dd hh:mm> <name hex> <password>
+   kind: Q4 / Q3 (Quest: GAUNTLET IV / GAUNTLET III), R1 / R2 / RD / RX (Record: Gauntlet, Gauntlet II, Deeper Dungeons,
+   FULL RANDOMIZER). Written each time the game makes a password (Quest 0x12986: name +$16F, password +$17F, 30 letters;
+   Record 0x183E6: name +$1C3, password +$1D3, 32 -- as the old SRAM patch, sram_patch.py) for a player of THIS computer
+   who has joined ($D0) and has a name. One save per kind + name + hero, the newest first; SAVE_MAX a kind (when full
+   the oldest goes). Loading: the save list (save_list), below. */
+#define SAVE_MAX 10
+typedef struct { char kind[3]; int cls; char when[17]; char name[11]; char pw[33]; uint16_t pal[16]; int has_pal; } SaveEnt;   /* (+ the heroes'
+                                                           colours, CRAM line 0 when it was saved -- in play: the picture) */
+static SaveEnt save_ent[64]; static int n_save = -1;
+static void save_path(char *o, size_t n) { snprintf(o, n, "%ssaves.cfg", mods_base); }
+static void saves_load(void)
+{
+    char path[1100], line[256]; FILE *f;
+    n_save = 0;
+    save_path(path, sizeof path);
+    if (!(f = fopen(path, "r"))) return;
+    while (fgets(line, sizeof line, f) && n_save < 64) {
+        SaveEnt e; char nh[32], d1[16], d2[16]; int k;
+        memset(&e, 0, sizeof e);
+        char ph[80] = "";
+        if (line[0] == '#' || sscanf(line, "%2s %d %10s %5s %22s %32s %70s", e.kind, &e.cls, d1, d2, nh, e.pw, ph) < 6) continue;
+        if (strlen(ph) == 64) { for (k = 0; k < 16; k++) { unsigned v; sscanf(ph + 4 * k, "%4X", &v); e.pal[k] = (uint16_t)v; } e.has_pal = 1; }
+        snprintf(e.when, sizeof e.when, "%s %s", d1, d2);
+        for (k = 0; k < 10 && nh[2 * k] && nh[2 * k + 1]; k++) { unsigned v; sscanf(nh + 2 * k, "%2X", &v); e.name[k] = (char)v; }
+        save_ent[n_save++] = e;
+    }
+    fclose(f);
+}
+static void saves_write(void)
+{
+    char path[1100]; FILE *f; int i, k;
+    if (getenv("G4NOSTATS")) return;
+    save_path(path, sizeof path);
+    if (!(f = fopen(path, "w"))) { fprintf(stderr, "saves: cannot write %s\n", path); return; }
+    fprintf(f, "# Ghost saves: kind hero date time name(hex) password -- newest first\n");
+    for (i = 0; i < n_save; i++) {
+        fprintf(f, "%s %d %s ", save_ent[i].kind, save_ent[i].cls, save_ent[i].when);
+        for (k = 0; save_ent[i].name[k]; k++) fprintf(f, "%02X", (uint8_t)save_ent[i].name[k]);
+        fprintf(f, " %s", save_ent[i].pw);
+        if (save_ent[i].has_pal) { fprintf(f, " "); for (k = 0; k < 16; k++) fprintf(f, "%04X", save_ent[i].pal[k]); }
+        fprintf(f, "\n");
+    }
+    fclose(f);
+}
+static const char *save_kind_now(int record)             /* the kind for the game being played */
+{
+    if (!record) return quest_nes ? "Q3" : "Q4";
+    return level_mix ? "RX" : level_set_g3 ? "RD" : level_set_g2 ? "R2" : "R1";
+}
+static int save_local(int p)                             /* the player is at this computer */
+{
+    return !mods_online || (net_seat[net_player] & 3) == p;
+}
+static void save_store(uint32_t pl, int record)         /* after a password was made for this record */
+{
+    extern int16_t g4_hero_class_tab[4];
+    int p, i, k, same = -1, n_kind = 0, oldest = -1, len = record ? 32 : 30;
+    SaveEnt e; time_t now = time(NULL); struct tm *tm = localtime(&now);
+    uint32_t nm = pl + (record ? 0x1C3 : 0x16F), pw = pl + (record ? 0x1D3 : 0x17F);
+    if (pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4 || (pl - 0xFF0040) % 0x2C4) return;
+    p = (int)((pl - 0xFF0040) / 0x2C4);
+    if (!rd16(pl + 0xD0) || !rd8(nm) || !save_local(p)) return;
+    memset(&e, 0, sizeof e);
+    snprintf(e.kind, sizeof e.kind, "%s", save_kind_now(record));
+    e.cls = g4_hero_class_tab[p] >= 0 ? g4_hero_class_tab[p] & 3 : rd16(pl + 0xB4) & 3;
+    for (k = 0; k < 10 && rd8(nm + (uint32_t)k); k++) e.name[k] = (char)rd8(nm + (uint32_t)k);
+    for (k = 0; k < len; k++) { char ch = (char)rd8(pw + (uint32_t)k); if (!ch) break; e.pw[k] = ch == ' ' ? '_' : ch; }
+    if (k < len) return;                                 /* (not a whole password) */
+    if (tm) strftime(e.when, sizeof e.when, "%Y-%m-%d %H:%M", tm);
+    for (k = 0; k < 16; k++) e.pal[k] = host_cram(k);
+    e.has_pal = 1;
+    if (n_save < 0) saves_load();
+    for (i = 0; i < n_save; i++) if (!strcmp(save_ent[i].kind, e.kind)) {
+        n_kind++;
+        if (save_ent[i].cls == e.cls && !strcmp(save_ent[i].name, e.name)) same = i;
+        oldest = i;
+    }
+    if (same >= 0 && !strcmp(save_ent[same].pw, e.pw)) return;   /* (the same password again: nothing new) */
+    if (same < 0 && n_kind >= SAVE_MAX) same = oldest;   /* full: the oldest of this kind goes */
+    if (same < 0 && n_save >= 64) return;
+    if (same >= 0) { for (i = same; i > 0; i--) save_ent[i] = save_ent[i - 1]; }
+    else { for (i = n_save; i > 0; i--) save_ent[i] = save_ent[i - 1]; n_save++; }
+    save_ent[0] = e;
+    saves_write();
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld save: player %d %s hero %d \"%s\" %s\n", cur_frame, p, e.kind, e.cls, e.name, e.pw);
+}
+static void (*orig_pw_make_q)(M68K *), (*orig_pw_make_r)(M68K *);
+static void pw_make_q(M68K *c) { uint32_t pl = c->a[0]; orig_pw_make_q(c); if (mods_enabled) save_store(pl, 0); }   /* 0x12986 */
+static void pw_make_r(M68K *c) { uint32_t pl = c->a[0]; orig_pw_make_r(c); if (mods_enabled) save_store(pl, 1); }   /* 0x183E6 */
+/* LOAD SAVEGAME (user 2026-12-04: the Quest / Record menus "LOAD SAVEGAME / ENTER PASSWORD / NEW GAME", the saves shown
+   with a small picture of the hero and the name; delete too; online each player loads their own). Chosen on the menu
+   (menu_wrap: both lines run the game's Continue), each player who joins gets their box as a save list instead of the
+   name (pad_read, 0x133DA: while the list is open the game sees no buttons for that player -- the same on every copy,
+   since the buttons are). Up/down: the saves of this kind (this computer's: the others show "choosing"); A, C or Start:
+   load -- the save's letters go to every copy through the data byte (mods_data_out / _in, one a frame: 1, length,
+   "hero|name|password"); when they are all in, every copy writes the name and password and presses the password's
+   Start (the game's own decoder checks it; a damaged save is refused like a mistyped password). Left twice: delete
+   (this computer only). B: back to typing a name. The list is drawn by g4host.cpp (mods_save_view). */
+typedef struct { uint32_t name, nlen, pw, pcur, sync, ndraw, pdraw, start; int plen; } NameSys;
+static const NameSys name_sys[2] = {
+    {0x16F, 0x158, 0x17F, 0x15E, 0x0123E6, 0x0125D6, 0x012612, 0x012394, 30},    /* Quest */
+    {0x1C3, 0x1B4, 0x1D3, 0x1BA, 0x0180E4, 0x01811E, 0x018158, 0x01808C, 32} };  /* Record */
+static int sv_mode, sv_last[2];                          /* Load Savegame chosen (menu: synced); the menu line */
+static uint8_t sv_open[4], sv_wait[4], sv_done[4];       /* game side (from the synced buttons / data) */
+static int sv_cur[4], sv_del[4];                         /* this computer's view */
+static uint8_t sv_q[4][80]; static int sv_qn[4], sv_qi[4];   /* this computer's data still to send */
+static uint8_t sv_rx[4][80]; static int sv_rxn[4], sv_rxlen[4], sv_ready[4];
+static int sv_list(int record, int *idx)                 /* this computer's saves of the kind being played */
+{
+    int i, n = 0; const char *k = save_kind_now(record);
+    if (n_save < 0) saves_load();
+    for (i = 0; i < n_save && n < 64; i++) if (!strcmp(save_ent[i].kind, k)) idx[n++] = i;
+    return n;
+}
+uint8_t mods_data_out(int p)
+{
+    if (p < 0 || p > 3 || sv_qi[p] >= sv_qn[p]) return 0;
+    return sv_q[p][sv_qi[p]++];
+}
+void mods_data_in(const uint8_t d[4])
+{
+    int p;
+    for (p = 0; p < 4; p++) {
+        uint8_t b = d[p];
+        if (sv_rxlen[p] == 0) { if (b == 1) sv_rxlen[p] = -1; }
+        else if (sv_rxlen[p] == -1) { sv_rxlen[p] = b ? b : 0; sv_rxn[p] = 0; }
+        else {
+            sv_rx[p][sv_rxn[p]++] = b;
+            if (sv_rxn[p] >= sv_rxlen[p] || sv_rxn[p] >= 79) { sv_rx[p][sv_rxn[p]] = 0; sv_ready[p] = 1; sv_rxlen[p] = 0; }
+        }
+    }
+}
+static void sv_apply(M68K *c, uint32_t pl, int record)   /* the received save into this record (every copy) */
+{
+    const NameSys *ns = &name_sys[record]; char *t = (char *)sv_rx[(pl - 0xFF0040) / 0x2C4], *a, *b; int k, n;
+    M68K s2 = *c;
+    a = strchr(t, '|'); if (!a) return;
+    b = strchr(a + 1, '|'); if (!b) return;
+    *b = 0; n = (int)strlen(a + 1); if (n < 1 || n > 10) return;
+    if ((int)strlen(b + 1) != ns->plen) return;
+    for (k = 0; k < 16; k++) wr8(pl + ns->name + (uint32_t)k, k < n ? (uint8_t)a[1 + k] : 0);
+    wr16(pl + ns->nlen, (uint16_t)n);
+    for (k = 0; k < ns->plen; k++) wr8(pl + ns->pw + (uint32_t)k, (uint8_t)(b[1 + k] == '_' ? ' ' : b[1 + k]));
+    wr8(pl + ns->pw + (uint32_t)ns->plen, 0);
+    wr16(pl + ns->pcur, (uint16_t)(ns->plen - 1));
+    wr8(pl + 0x65, 0xFF); wr8(pl + 0x1A0, 0); wr8(pl + 0x19F, 0xFF); wr8(pl + 0x60, 0);   /* the password part, as YES */
+    if (record) wr8(0xFFE970, 0);
+    c->a[0] = pl; JSR(c, 0x0FD020, ns->sync);
+    c->a[0] = pl; JSR(c, 0x0FD020, ns->ndraw);
+    c->a[0] = pl; JSR(c, 0x0FD020, ns->pdraw);
+    c->a[0] = pl; JSR(c, 0x0FD020, ns->start);           /* Start on the password: the game reads it */
+    s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2;
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld load: player %d \"%s\" -> done %d error %d\n", cur_frame, (int)((pl - 0xFF0040) / 0x2C4), a + 1, rd8(pl + 0x60), rd8(pl + 0x164));
+}
+static void (*orig_pad_read)(M68K *);
+static void pad_read(M68K *c)                            /* 0x133DA, a0 = record: its new presses (0 = pressed) */
+{
+    uint32_t pl = c->a[0], from = rd32(c->a[7]); int p, m = rd16(0xFFE838), record = m == 3, pr, idx[64], n;
+    orig_pad_read(c);
+    if (from != 0x011CD0 && from != 0x011D10 && from != 0x011E52       /* only the name screens (Quest 0x11BEC/0x11E00,
+                                                           Record 0x17B2C/0x17CB2): the shop 0xFD1C and the CAMP 0x102B2
+                                                           read the pad here too, and a hero there is on no name part
+                                                           either -- user 2026-12-09: the merchant opened the save list */
+        && from != 0x017C02 && from != 0x017C42 && from != 0x017D04) return;
+    if (!mods_enabled || !sv_mode || (m != 1 && m != 3) || pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4 || (pl - 0xFF0040) % 0x2C4) return;
+    p = (int)((pl - 0xFF0040) / 0x2C4);
+    if (!rd16(pl + 0xD0) || rd8(pl + 0x65) || rd8(pl + 0x60) || sv_done[p]) return;   /* (only on the name, until done) */
+    if (!sv_open[p]) { sv_open[p] = 1; sv_wait[p] = 0; sv_cur[p] = 0; sv_del[p] = 0; sv_ready[p] = 0; }
+    pr = ~(int)c->d[0] & 0xFF;
+    SETB(c->d[0], 0xFF);                                 /* the game sees nothing */
+    if (sv_ready[p]) {                                   /* a save came in (every copy, the same frame) */
+        sv_ready[p] = 0;
+        if (sv_wait[p]) { sv_open[p] = 0; sv_wait[p] = 0; sv_done[p] = 1; sv_apply(c, pl, record); return; }
+    }
+    n = save_local(p) ? sv_list(record, idx) : 0;
+    if (pr & 0x20) {                                     /* B: type a name instead */
+        sv_open[p] = 0; sv_wait[p] = 0; sv_done[p] = 1; shop_sound(c, 0x3C);
+        c->a[0] = pl; { M68K s2 = *c; JSR(c, 0x0FD020, name_sys[record].ndraw); s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2; }
+        return;
+    }
+    if (sv_wait[p]) return;
+    if (pr & 0xD0) {                                     /* A, C, Start: load */
+        sv_wait[p] = 1; shop_sound(c, 0x3B);
+        if (n > 0 && save_local(p)) {
+            SaveEnt *e = &save_ent[idx[sv_cur[p] % n]]; char t[80]; int len, k;
+            len = snprintf(t, sizeof t, "%d|%s|%s", e->cls, e->name, e->pw);
+            sv_q[p][0] = 1; sv_q[p][1] = (uint8_t)len;
+            for (k = 0; k < len; k++) sv_q[p][2 + k] = (uint8_t)t[k];
+            sv_qn[p] = len + 2; sv_qi[p] = 0;
+        }
+        return;
+    }
+    if (!save_local(p) || n <= 0) return;
+    if (pr & 0x01) { sv_cur[p] = (sv_cur[p] + n - 1) % n; sv_del[p] = 0; shop_sound(c, 0x3A); }
+    else if (pr & 0x02) { sv_cur[p] = (sv_cur[p] + 1) % n; sv_del[p] = 0; shop_sound(c, 0x3A); }
+    else if (pr & 0x08) sv_del[p] = 0;
+    else if (pr & 0x04) {                                /* Left twice: delete */
+        if (!sv_del[p]) { sv_del[p] = 1; shop_sound(c, 0x3A); }
+        else {
+            int i, at = idx[sv_cur[p] % n];
+            for (i = at; i < n_save - 1; i++) save_ent[i] = save_ent[i + 1];
+            n_save--; saves_write(); sv_del[p] = 0;
+            if (sv_cur[p] >= n - 1 && sv_cur[p] > 0) sv_cur[p]--;
+            shop_sound(c, 0x3C);
+        }
+    }
+}
+int mods_save_view(int p, char line[3][32], int *cls, uint16_t *pal)   /* g4host.cpp: player p's save list, if open
+                                                           (display only); pal: the hero's colours (else unchanged) */
+{
+    int record = rd16(0xFFE838) == 3, idx[64], n;
+    if (p < 0 || p > 3 || !sv_open[p] || !mods_enabled) return 0;
+    *cls = -1;
+    if (!save_local(p)) { snprintf(line[0], 32, "PLAYER %d", p + 1); snprintf(line[1], 32, "IS CHOOSING A SAVE"); line[2][0] = 0; return 1; }
+    n = sv_list(record, idx);
+    if (!n) { snprintf(line[0], 32, "NO SAVES YET"); snprintf(line[1], 32, "B: TYPE A NAME"); line[2][0] = 0; return 1; }
+    {   SaveEnt *e = &save_ent[idx[sv_cur[p] % n]];
+        *cls = e->cls;
+        if (e->has_pal) memcpy(pal, e->pal, sizeof e->pal);
+        snprintf(line[0], 32, "%-10s %2d/%d", e->name, sv_cur[p] % n + 1, n);
+        snprintf(line[1], 32, "%s", e->when);
+        if (sv_wait[p]) snprintf(line[2], 32, "LOADING...");
+        else if (sv_del[p]) snprintf(line[2], 32, "LEFT AGAIN: DELETE");
+        else snprintf(line[2], 32, "A:LOAD B:NAME <<:DEL"); }
+    return 1;
+}
 static int st_mode = -1, st_grid;                         /* the test on screen (-1: none), the grid colour */
 static const uint32_t st_grid_rgb[4] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF};
 static const char *const st_grid_name[4] = {"White", "Red", "Green", "Blue"};
@@ -926,6 +1569,8 @@ int mods_test_colours(uint32_t rgb[64], uint64_t *mask)
             uint32_t v = (uint32_t)(255 * (15 - i) / 15); int e = st_entry(i);
             ST_SET(16 + e, v << 16 | v << 8 | v); ST_SET(e, v << 16); ST_SET(32 + e, v << 8); ST_SET(48 + e, v);
         }
+    else if (st_mode == 3)                                 /* STATISTICS: Gauntlet II's cyan text, green values, black */
+        for (i = 1; i <= 3; i++) { ST_SET(16 * i + 1, 0); ST_SET(16 * i + 2, i == 1 ? 0x00E8E8 : i == 2 ? 0x30E030 : 0xFFFFFF); }
     else {                                                 /* palette 3: the titles' (black cells, white letters) */
         ST_SET(48 + 1, 0); ST_SET(48 + 2, 0xFFFFFF);
         ST_SET(48 + 15, st_mode == 2 ? st_grid_rgb[st_grid] : 0);   /* the grid; Alpha: the title's box */
@@ -951,9 +1596,12 @@ static void st_wait_release(M68K *c)                    /* the button that left 
         JSR(c, 0x0FD020, 0x020496);
     }
 }
-static void screen_test(M68K *c)
+static void stats_draw(M68K *c, int cols, int page, int ask);
+static int stats_input(int d0, int *page, int *ask);
+static void screen_test(M68K *c, int stats)
 {
     static uint8_t keep[0x10000];
+    int page = 0, ask = 0;
     static uint32_t s_title[3], s_row[5], s_grid[4];
     static const char *const title[3] = {"Alpha Test", "Color Test", "Convergence Test"};
     uint8_t *vram = host_vram();
@@ -974,14 +1622,14 @@ static void screen_test(M68K *c)
             if (on) *b |= (uint8_t)(x & 1 ? 0x0F : 0xF0); else *b &= (uint8_t)(x & 1 ? 0xF0 : 0x0F);
         }
     memset(vram + 32 * 20, 0, 32);                                            /* tile 20: blank */
-    st_mode = 0;
+    st_mode = stats ? 3 : 0;
     while (!quit) {
         {   /* (drawn every frame: the game's VBlank keeps rewriting the side panel) */
             int W40 = (host_vdp_reg(12) & 0x81) != 0, cols = W40 ? 40 : 32, r16 = host_vdp_reg(16);
             int pw = (r16 & 3) == 3 ? 128 : (r16 & 3) == 1 ? 64 : 32, ph = (r16 & 0x30) == 0x30 ? 128 : (r16 & 0x30) == 0x10 ? 64 : 32;
             int px, py, hsB, vsB;
             uint32_t pb = (uint32_t)(host_vdp_reg(4) & 7) << 13, sat = (uint32_t)(host_vdp_reg(5) & 0x7E) << 9;
-            int tcol = st_mode == 2 ? (cols - 16) / 2 : W40 ? 7 : 3, tlen = (int)strlen(title[st_mode]);
+            int tcol = st_mode == 2 ? (cols - 16) / 2 : W40 ? 7 : 3, tlen = st_mode == 3 ? 0 : (int)strlen(title[st_mode]);
             if (redraw) { JSR(c, 0x0FD020, 0x020496); JSR(c, 0x0FD020, 0x01CE30); }   /* wait a frame, clear the screen */
             memset(vram + sat, 0, 8);                                         /* no sprites */
             host_vdp_set(17, 0); host_vdp_set(18, 0x80);                      /* the window (where the menus' text goes) over
@@ -997,7 +1645,7 @@ static void screen_test(M68K *c)
                 for (px = 0; px < pw; px++) {
                     int t = 20, pal = 3;
                     x = ((px * 8 + hsB) & (pw * 8 - 1)) / 8; y = ((py * 8 - vsB) & (ph * 8 - 1)) / 8;
-                    if (x >= cols || y >= 28) t = 20;
+                    if (x >= cols || y >= 28 || st_mode == 3) t = 20;
                     else if (st_mode == 0) t = (y == 1 && x >= tcol - 1 && x <= tcol + tlen) ? 15 : 20;
                     else if (st_mode == 2) t = 16 + (x == cols - 1) + 2 * (y == 27);
                     else {
@@ -1014,7 +1662,8 @@ static void screen_test(M68K *c)
                     {   uint16_t e = (uint16_t)(t | pal << 13); uint8_t *p = vram + ((pb + (uint32_t)(py * pw + px) * 2) & 0xFFFF);
                         p[0] = (uint8_t)(e >> 8); p[1] = (uint8_t)e; }
                 }
-            st_text(c, st_mode == 1 ? 1 : 3, tcol, 1, s_title[st_mode]);
+            if (st_mode == 3) stats_draw(c, cols, page, ask);
+            else st_text(c, st_mode == 1 ? 1 : 3, tcol, 1, s_title[st_mode]);
             if (st_mode == 0)
                 for (k = 0; k < 10; k++) {                    /* ASCII in colour 1 and 2, kana in colour 1 and 2 */
                     static const int row[10] = {4, 5, 6, 8, 9, 10, 13, 14, 16, 17}, str[10] = {0, 1, 2, 0, 1, 2, 3, 4, 3, 4},
@@ -1026,7 +1675,8 @@ static void screen_test(M68K *c)
         }
         {   int d0;
             JSR(c, 0x0FD020, 0x024792); d0 = (int)(c->d[0] & 0xFF);
-            if (!(d0 & 0x80) || !(d0 & 0x20)) quit = 1;                       /* Start or B: back */
+            if (st_mode == 3) { int r = stats_input(d0, &page, &ask); if (r < 0) quit = 1; else if (r) { redraw = 1; shop_sound(c, 0x3A); } }
+            else if (!(d0 & 0x80) || !(d0 & 0x20)) quit = 1;                  /* Start or B: back */
             else if (~d0 & 0x50) { st_mode = (st_mode + 1) % 3; redraw = 1; shop_sound(c, 0x3A); }   /* A or C: next */
             else if (st_mode == 2 && !(d0 & 0x04)) { st_grid = (st_grid + 3) & 3; redraw = 1; }
             else if (st_mode == 2 && !(d0 & 0x08)) { st_grid = (st_grid + 1) & 3; redraw = 1; }
@@ -1041,7 +1691,7 @@ static void opt_test(M68K *c, int screen)
 {
     M68K s2 = *c;
     if (W(c->d[4])) return;
-    if (screen) screen_test(c);
+    if (screen) screen_test(c, screen == 2);
     else {
         hero_viewer(c);
         JSR(c, 0x0FD020, 0x01CE30);                                           /* the OPTIONS screen again */
@@ -1052,6 +1702,7 @@ static void opt_test(M68K *c, int screen)
 }
 static void hero_test(M68K *c) { opt_test(c, 0); }
 static void screen_test_item(M68K *c) { opt_test(c, 1); }
+static void stats_item(M68K *c) { opt_test(c, 2); }
 /* OPTIONS on MODE SELECT: the game's Options screen (0x23F52, which takes its table by mode, $FFE838) with the
    general table in mode 0's place for the while */
 static void general_options(M68K *c)
@@ -1083,16 +1734,19 @@ static void menu_wrap(M68K *c)
     /* MODE SELECT (0x23716: list 0x3982A, 4 lines) gets SHOP offline (user 2026-11-30, moved from SELECT PLAY) and
        OPTIONS (user 2026-12-02, the shared settings and the tests: general_options); choosing one runs it, then MODE
        SELECT is drawn again */
-    if (mods_enabled && rd16(sp + 4) == 4 && lst == 0x3982Au) {
-        static uint32_t list[2], rec[2]; int k, on = mods_online ? 1 : 0, n = on ? 5 : 6;
+    if (mods_enabled && rd16(sp + 4) == 4 && (lst == 0x3982Au || lst == 0x39A34u)) {   /* (0x39A34: the Japanese list,
+                                                           title record 0x39960 -- user 2026-12-04: with the options
+                                                           remembered, Japanese had no way back to OPTIONS) */
+        static uint32_t lists[2][2], recs[2][2]; int k, on = mods_online ? 1 : 0, n = on ? 5 : 6, jp = lst == 0x39A34u;
+        uint32_t *list = lists[jp], *rec = recs[jp], trec = jp ? 0x039960u : 0x039766u;
         if (!list[0]) {
             uint32_t shop = put_string("SHOP"), opts = put_string("OPTIONS");
             int v;
             for (v = 0; v < 2; v++) {
-                list[v] = put_long(rd32(0x3982A)); for (k = 1; k < 4; k++) put_long(rd32(0x3982A + 4u * (uint32_t)k));
+                list[v] = put_long(rd32(lst)); for (k = 1; k < 4; k++) put_long(rd32(lst + 4u * (uint32_t)k));
                 if (!v) put_long(shop);
                 put_long(opts);
-                rec[v] = here; for (k = 0; k < 24; k++) wr8(here++, rd8(0x039766 + (uint32_t)k));
+                rec[v] = here; for (k = 0; k < 24; k++) wr8(here++, rd8(trec + (uint32_t)k));
                 wr16(rec[v] + 20, (uint16_t)(0x0B + (v ? 5 : 6) + 1));   /* the box taller by the extra lines */
             }
         }
@@ -1102,7 +1756,7 @@ static void menu_wrap(M68K *c)
             c->a[7] -= 4; wr32(c->a[7], rec[on]); JSR(c, 0x0FD020, 0x01CCFA); c->a[7] += 4;
             wr16(sp + 4, (uint16_t)n); wr32(sp + 10, list[on]);
             mods_menu_host_only++; orig_menu(c); mods_menu_host_only--;
-            wr32(sp + 10, 0x3982A);
+            wr32(sp + 10, lst);
             {   int ch = (int16_t)rd16(sp + 4);
                 if (ch < 4) return;                      /* a mode, or backed out */
                 wr16(sp + 8, (uint16_t)ch);              /* (the cursor stays on SHOP / OPTIONS) */
@@ -1110,6 +1764,44 @@ static void menu_wrap(M68K *c)
             st_wait_release(c);                          /* the B that left must not also leave MODE SELECT */
             wr16(sp + 4, 4);
         }
+    }
+    /* QUEST / RECORD menus (0x11A90: list 0x29BFA / 0x29C06, box 0x29A0E; 0x17A28: list 0x31904 / 0x31910, box 0x315B4):
+       LOAD SAVEGAME / ENTER PASSWORD / NEW GAME / OPTIONS (user 2026-12-04) -- the first two are the game's Continue */
+    if (mods_enabled && rd16(sp + 4) == 3 && (lst == 0x29BFAu || lst == 0x29C06u || lst == 0x31904u || lst == 0x31910u)) {
+        static uint32_t lists[2][2], recs[2], s_load, s_enter;
+        static const int to_game[4] = {1, 1, 0, 2};
+        int rm = lst >= 0x31904u, jp = lst == 0x29C06u || lst == 0x31910u, k, g = rd16(sp + 8), cur, ch;
+        uint32_t box = rm ? 0x0315B4u : 0x029A0Eu;
+        if (!s_load) { s_load = put_string("Load Savegame"); s_enter = put_string("Enter Password"); }
+        if (!lists[rm][jp]) {
+            lists[rm][jp] = put_long(s_load); put_long(jp ? rd32(lst + 4) : s_enter); put_long(rd32(lst)); put_long(rd32(lst + 8));
+        }
+        if (!recs[rm]) { recs[rm] = here; for (k = 0; k < 24; k++) wr8(here++, rd8(box + (uint32_t)k)); wr16(recs[rm] + 20, (uint16_t)(rd16(box + 20) + 1)); }
+        cur = to_game[sv_last[rm] & 3] == g ? sv_last[rm] & 3 : g == 0 ? 2 : g == 1 ? 1 : 3;
+        JSR(c, 0x0FD020, 0x01CE30);                      /* clear, then the taller box */
+        c->a[7] -= 4; wr32(c->a[7], recs[rm]); JSR(c, 0x0FD020, 0x01CCFA); c->a[7] += 4;
+        wr16(sp + 4, 4); wr16(sp + 8, (uint16_t)cur); wr32(sp + 10, lists[rm][jp]);
+        mods_menu_host_only++; orig_menu(c); mods_menu_host_only--;
+        wr32(sp + 10, lst);
+        ch = (int16_t)rd16(sp + 4);
+        if (ch < 0 || ch > 3) return;
+        sv_last[rm] = ch; sv_mode = ch == 0;
+        for (k = 0; k < 4; k++) { sv_open[k] = sv_wait[k] = sv_done[k] = 0; sv_ready[k] = 0; sv_rxlen[k] = 0; }
+        if (sv_mode) for (k = 0; k < 4; k++) {            /* (CAMP > Exit to Menu leaves each record its last name and
+                                                           password; on joining the game puts a hero with a name straight on
+                                                           the password part ($65 = name length > 0: Quest 0x11C9C, Record
+                                                           0x17BC8), so the list never opened and the old save came back --
+                                                           user 2026-12-09: "I have to back up through the entire password just
+                                                           to select a different character". Load Savegame forgets them, as the
+                                                           game's own new-game clears do (0x11C7A / 0x17BAE). Game state, the
+                                                           same on every copy: online unaffected) */
+            uint32_t r = 0xFF0040 + 0x2C4u * (uint32_t)k;
+            if (rm == 0) { wr16(r + 0x152, 0); wr32(r + 0x154, 0); wr16(r + 0x158, 0); wr32(r + 0x15A, 0); wr8(r + 0x16F, 0);
+                           wr16(r + 0x15E, 0); wr32(r + 0x160, 0); wr8(r + 0x17F, 0); }
+            else { wr16(r + 0x1B4, 0); wr32(r + 0x1B6, 0); wr8(r + 0x1C3, 0); wr16(r + 0x1BA, 0); wr32(r + 0x1BC, 0); wr8(r + 0x1D3, 0); }
+        }
+        wr16(sp + 4, (uint16_t)to_game[ch]);
+        return;
     }
     mods_menu_host_only++; orig_menu(c); mods_menu_host_only--;
 }
@@ -1356,6 +2048,7 @@ static void nes_texts(void)
     if (want < 0) {                                      /* Gauntlet 4's own texts */
         memcpy(g4_mem + 0x259BB, orig_floor, 7); memcpy(g4_mem + 0x259C2, orig_f, 2);
         wr32(0x25114, 0xFFE846); wr32(0x2513C, 0xFFE846);  /* the panel / intro number: the floor again */
+        wr16(0x25110, 2); wr16(0x25138, 2); wr16(0x2510C, 0x23); wr16(0x2510C, 0x23);
         for (k = 0; k < 5; k++) memcpy(g4_mem + list[k], saved[k], 0x30);
     } else {
         memcpy(g4_mem + 0x259BB, "ROOM: ", 7); memcpy(g4_mem + 0x259C2, " ", 2);
@@ -1373,6 +2066,15 @@ static void nes_texts(void)
     }
     applied = want;
 }
+static void nq_digits(void)                              /* the panel / intro number's digit count (print records 0x25108 /
+                                                           0x25130: op, colour, x, y, DIGITS, flags, pointer): 3 from map 100
+                                                           (user 2026-12-08: the VAULT's boss floor showed "VAULT 01") */
+{
+    int d = rd16(NQ_SHOWN) >= 100 ? 3 : 2;
+    wr16(0x25110, (uint16_t)d); wr16(0x25138, (uint16_t)d);
+    wr16(0x2510C, (uint16_t)(d == 3 ? 0x22 : 0x23));       /* the panel's x: one column left (its edge cut the third) */
+    wr16(0x2510C, (uint16_t)(d == 3 ? 0x22 : 0x23));       /* the panel's x: one column left (its edge cut the third) */
+}
 static void (*orig_quest_from_hub)(M68K *), (*orig_quest_from_stage)(M68K *);
 static void quest_from_hub(M68K *c)                    /* 0x1A0E: the hub's level has ended (a doorway) */
 {
@@ -1387,9 +2089,14 @@ static void quest_from_hub(M68K *c)                    /* 0x1A0E: the hub's leve
     if (nq_lab >= 0) {
         while (nq_labs[nq_lab].stage[nq_stage].kind == NQ_TREASURE) nq_stage++;   /* no treasure rooms */
         wr16(0xFFE846, (uint16_t)(nq_labs[nq_lab].first + nq_stage));  /* shown: the NES map number */
-        wr16(NQ_SHOWN, (uint16_t)(nq_labs[nq_lab].first + nq_stage));
+        wr16(NQ_SHOWN, (uint16_t)(nq_labs[nq_lab].first + nq_stage)); nq_digits();
         if (rd16(0xFFE844) == 4) wr16(0xFFE844, 0);        /* the Vault's stages use a tower's area (its intro
                                                            list has the second line); the hub return is set below */
+        if (getenv("G4NESSTAGE") && !strcmp(getenv("G4NESSTAGE"), "boss") && nq_labs[nq_lab].box != 4) {   /* (test aid: as
+                                                           quest_from_stage sets the boss floor up -- G4's top floor) */
+            nq_progress[0] = rd8(0xFFE869); nq_progress[1] = rd8(0xFFE86A); nq_progress[2] = rd8(0xFFE878);
+            wr16(0xFFE844, (uint16_t)nq_labs[nq_lab].boss_area); wr16(0xFFE846, rd16(0x1B24 + 2u * (uint32_t)nq_labs[nq_lab].boss_area));
+        }
     }
     if (nq_lab >= 0 && orb_state != ORB_EPILOGUE && orb_state != ORB_END2) orb_state = ORB_NONE;
     if (nq_lab >= 0 && nq_labs[nq_lab].box == 4 && getenv("G4ORBTEST")) {   /* test aid: G4ORBTEST=10 (the Vault's
@@ -1424,6 +2131,9 @@ static void quest_from_stage(M68K *c)                  /* 0x1B2E: a stage has en
             orig_quest_from_hub(c); return; }
         if (fl == 11 && st == -1 && orb_state == ORB_GONE) {   /* the Orb destroyed, down the stairs: Morack again */
             orb_state = ORB_DRAGON2; wr8(0xFFE866, 0); wr16(0xFFE844, 4); orig_quest_from_stage(c);
+            wr8(0xFFE78D, 0);                            /* (the Orb chamber's 0x169A2 switched G4's level time
+                                                           limit on, 0x393E: a countdown printed over the panel's logo
+                                                           -- user 2026-12-08 -- that ends the game at 0) */
             wr8(0xFFE874, 0xFF); wr16(0xFFE914, 0);         /* the dragon's logic runs again (0xA86E -> 0x14312; set at
                                                            the top floor only while the castle's gem bit is clear) */
             return; }
@@ -1459,7 +2169,7 @@ static void quest_from_stage(M68K *c)                  /* 0x1B2E: a stage has en
         wr16(0xFFE844, (uint16_t)(lab->box == 4 ? 0 : lab->box));
         wr16(0xFFE846, 4);                               /* a middle floor: never the top (1 or 10) */
     }
-    wr16(NQ_SHOWN, (uint16_t)(lab->first + nq_stage));    /* the panel's number (nes_texts) */
+    wr16(NQ_SHOWN, (uint16_t)(lab->first + nq_stage)); nq_digits();   /* the panel's number (nes_texts) */
     if (getenv("G4MODDEBUG")) fprintf(stderr, "GAUNTLET III: %s stage %d\n", lab->name, lab->first + nq_stage);
     orig_quest_from_stage(c);
     if (lab->stage[nq_stage].room != NQ_BOSS) wr16(0xFFE846, (uint16_t)(lab->first + nq_stage));   /* shown: the
@@ -1504,7 +2214,54 @@ static void level_decode(M68K *c)
         int i, n = 0;
         for (i = 0; i < 1024; i++) if (rd8(0xFFE246 + (uint32_t)i) == 0x01) { wr8(0xFFE246 + (uint32_t)i, 0x00); n++; }
         if (getenv("G4MODDEBUG")) fprintf(stderr, "GAUNTLET III boss floor: %d special tiles removed\n", n);
+        /* (user 2026-12-08: "stairways to escape to a previous map ... just have the EXITs in the corners") -- the tower
+           top's stairs in the bottom rows (0x19 up / 0x1A down: the corners) become exits 0x18; the ones further in stay */
+        for (i = 29 * 32; i < 1024; i++) { int t = rd8(0xFFE246 + (uint32_t)i); if (t == 0x19 || t == 0x1A) wr8(0xFFE246 + (uint32_t)i, 0x18); }
     }
+}
+/* Gauntlet 4's per-floor memory $FFE879[area * 10 + floor - 1] (10 floors a tower; bits = what is cleared there):
+   0x13166 (level build 0x18DB0) strips a floor whose tower is cleared ($FFE869 bit) or whose bits say so, 0x13302 (0x18ED6)
+   answers "may this appear", 0x13130 (0x7364) records. In a GAUNTLET III Labyrinth room the "floor" $FFE846 is the NES map
+   number (63-100), so all three read and wrote far past the table ($FFE8B7..$FFE904, the dragon's health among it), and
+   with every Labyrinth done the VAULT's rooms (tower area 0) were built EMPTY (user 2026-12-08, VAULT 85: no enemies).
+   NES rooms have no such memory: each plays fresh. Boss floors (G4's own tower tops) keep Gauntlet 4's rules. */
+static int nq_room_now(void)
+{
+    return mods_quest_nes() && nq_lab >= 0 && rd16(0xFFE842) == 0 && rd16(0xFFE838) == 1 && !nq_boss_now();
+}
+static void (*orig_floor_mem_build)(M68K *), (*orig_floor_mem_may)(M68K *), (*orig_floor_mem_set)(M68K *);
+static void floor_mem_build(M68K *c)                       /* 0x13166 */
+{
+    uint16_t fl; uint8_t gems, b; uint32_t slot;
+    if (!nq_room_now()) { orig_floor_mem_build(c); return; }
+    fl = rd16(0xFFE846); gems = rd8(0xFFE869);              /* as a fresh floor 1 of an uncleared tower */
+    slot = 0xFFE879 + 10u * (uint32_t)(rd16(0xFFE844) & 3); b = rd8(slot);
+    wr16(0xFFE846, 1); wr8(0xFFE869, (uint8_t)(gems & ~(1 << (rd16(0xFFE844) & 7)))); wr8(slot, 0);
+    orig_floor_mem_build(c);
+    wr8(slot, b); wr8(0xFFE869, gems); wr16(0xFFE846, fl);
+}
+static void floor_mem_may(M68K *c)                         /* 0x13302: d1 = 1 normal */
+{
+    if (!nq_room_now()) { orig_floor_mem_may(c); return; }
+    c->d[1] = (c->d[1] & 0xFFFF0000u) | 1;
+}
+static void floor_mem_set(M68K *c)                         /* 0x13130: nothing kept for NES rooms */
+{
+    if (!nq_room_now()) { orig_floor_mem_set(c); return; }
+    wr16(0xFFE85E, (uint16_t)(rd16(0xFFE85E) + 1));        /* (its count is still kept) */
+}
+/* 0x11E96 (from the hub's level end, 0x1A8A): Gauntlet 4's tower PASSWORD screen on entering a tower (skipped once the
+   tower is cleared, $FFE869, or was entered before, $FFE86E); at its end the tower's floor memory is cleared and $FFE86E /
+   $FFE868 get its bit. GAUNTLET III (user 2026-12-08): no such password -- its Labyrinths have no trap puzzles across
+   floors, no way back and no middle starts -- so only the end's bookkeeping is done. */
+static void (*orig_tower_pw)(M68K *);
+static void tower_pw(M68K *c)
+{
+    int a = rd16(0xFFE844) & 7, k;
+    if (!mods_quest_nes()) { orig_tower_pw(c); return; }
+    if ((rd8(0xFFE869) >> a & 1) || (rd8(0xFFE86E) >> a & 1)) return;
+    if (a < 5) for (k = 0; k < 10; k++) wr8(0xFFE879 + 10u * (uint32_t)a + (uint32_t)k, 0);
+    wr8(0xFFE86E, (uint8_t)(rd8(0xFFE86E) | 1 << a)); wr8(0xFFE868, (uint8_t)(rd8(0xFFE868) | 1 << a));
 }
 static void (*orig_hero_place)(M68K *);
 static void hero_place(M68K *c)
@@ -1519,7 +2276,11 @@ static void hero_place(M68K *c)
            boss room put them in the upper-left corner, room 18's exit (1,1)). Every boss floor has its stairs pocket
            at the bottom middle -> the four start places (pixels, $FFE7BC x/y words) are set there. */
         static const int px[4] = {16, 15, 17, 16}, py[4] = {30, 30, 30, 29}; int i;
-        for (i = 0; i < 4; i++) { wr16(0xFFE7BC + 4u * (uint32_t)i, (uint16_t)(px[i] * 16)); wr16(0xFFE7BE + 4u * (uint32_t)i, (uint16_t)(py[i] * 16)); }
+        static const int dx[4] = {13, 19, 12, 20}, dy[4] = {21, 21, 22, 22};   /* Morack's second form (the Orb shot,
+                                                           down its stairs): in the arena, below the dragon (user
+                                                           2026-12-08: not back in the pocket "as if never fought") */
+        int two = orb_state == ORB_DRAGON2 && rd16(0xFFE846) == 10;
+        for (i = 0; i < 4; i++) { wr16(0xFFE7BC + 4u * (uint32_t)i, (uint16_t)((two ? dx[i] : px[i]) * 16)); wr16(0xFFE7BE + 4u * (uint32_t)i, (uint16_t)((two ? dy[i] : py[i]) * 16)); }
     }
     if (getenv("G4PLACELOG")) {                         /* test aid */
         int i; fprintf(stderr, "hero_place: stairs %d cell %04X starts", stairs, rd16(0xFFE84C));
@@ -1548,6 +2309,18 @@ static int ultimate(void)                                /* (test aid: G4ULTIMAT
     return mods_enabled && rd16(0xFFE838) == 1 && (ult_on[quest_nes ? 1 : 0] || getenv("G4ULTIMATE"));
 }
 static void ult_change(M68K *c) { (void)c; if (ult_bought(quest_nes)) ult_on[quest_nes ? 1 : 0] ^= 1; }
+/* GIII MUSIC (user 2026-12-09: "a setting under QUEST OPTIONS to allow for alternate tracks for GIII"): Gauntlet 4 (the
+   towers' tunes) or NES -- each Labyrinth's tune becomes an NES Gauntlet tune, track 0x20 + Labyrinth (music_core). A
+   menu setting, so online it is the same on every copy (the factory Off at the start, then the host's choice). */
+static void g3mus_change(M68K *c) { (void)c; g3_alt_music ^= 1; }
+static void g3mus_draw(M68K *c)
+{
+    uint32_t d2 = c->d[2], d3 = c->d[3], a1 = c->a[1];
+    SETW(c->d[2], W(c->d[2]) + 4); SETW(c->d[3], W(c->d[3]) + 1);
+    c->a[1] = g3_alt_music ? str_g3m_nes : str_g3m_g4;
+    JSR(c, FN_G3MUS_DRAW + 2, 0x01D0F2);
+    c->d[2] = d2; c->d[3] = d3; c->a[1] = a1;
+}
 static void ult_draw(M68K *c)
 {
     uint32_t d2 = c->d[2], d3 = c->d[3], a1 = c->a[1];
@@ -1673,7 +2446,7 @@ static void record_start(M68K *c)                       /* 0x17B2C, reached only
 
 /* Gauntlet II pictures for the host to draw (g2_sprites.bin: "G2SP", u16 n, per picture u16 id,
    u8 w, u8 h, RGBA) */
-static struct { int id, w, h; uint8_t *px; } g2pic[160];   /* was 64: g2_sprites.bin holds 93 (the posts and
+static struct { int id, w, h; uint8_t *px; } g2pic[256];   /* was 64: g2_sprites.bin holds 93 (the posts and
                                                            most mugger frames were dropped -- user 2026-11-27) */
 static int n_g2pic;
 static void g2_sprites_load(const char *path)
@@ -1682,7 +2455,7 @@ static void g2_sprites_load(const char *path)
     if (!f) return;
     if (fread(hd, 1, 6, f) == 6 && !memcmp(hd, "G2SP", 4)) {
         int n = hd[4] << 8 | hd[5], k;
-        for (k = 0; k < n && n_g2pic < 160; k++) {
+        for (k = 0; k < n && n_g2pic < 256; k++) {
             uint8_t e[4]; int w, h;
             if (fread(e, 1, 4, f) != 4) break;
             w = e[2]; h = e[3];
@@ -1720,7 +2493,7 @@ enum { SH_IT = 100, SH_STUN = 101, SH_BEAM = 102,  /* beams: +0 green across, +1
 /* per-thread state of the per-pixel drawing (the zoom passes render lines on several threads, g4host.cpp; slot 0 =
    the main thread, 1.. = helpers). A slot number is passed in, not thread_local: MinGW emulates thread_local with a
    function call per access -- per pixel it made the Windows zoom 9x slower */
-typedef struct { int pic_id, pic_x, pic_y, pic_scale; int pal_pk; long c_frame[1024]; short c_pk[1024];
+typedef struct { int pic_id, pic_x, pic_y, pic_scale; int pal_pk; long c_frame[1024]; short c_pk[1024], c_mask[1024];
                  long q_frame[4096]; signed char q_i[4096]; long m_frame; uint8_t busy[1024]; } pxctx_t;
 static pxctx_t pxc[16];
 const int *mods_pic(int slot) { return &pxc[slot & 15].pic_id; }   /* id, x, y, scale of the last pixel asked about */
@@ -1733,6 +2506,7 @@ static void pic_pk(pxctx_t *C, int pk, int x, int y)
 int mods_pic_size(int id, int *w, int *h)
 {
     int k;
+    if (id >= 180 && id <= 185) { if ((k = g2pic_find(id)) < 0) return 0; *w = g2pic[k].w; *h = g2pic[k].h; return 1; }   /* wall sheets */
     if (id >= 100) { if (id > SH_LAST || id == 109) return 0; *w = *h = id == SH_FIREBALL ? 32 : 16; return 1; }
     if ((k = g2pic_find(id)) < 0) return 0;
     *w = g2pic[k].w; *h = g2pic[k].h; return 1;
@@ -1908,19 +2682,32 @@ static void (*orig_attract_clear)(M68K *);
      g2_treasure.mp3  Gauntlet II treasure rooms, g2_secret.mp3 secret rooms (the music changes only
                       on entering / leaving a room, user's rule),
      g2_attract.mp3   the Gauntlet II attract screens. */
+FILE *mods_music_log;                                    /* --music-log FILE (launcher Tools: "Log music tracks"; user
+                                                          2026-12-06: everything in the launcher, no .bat files) */
+static FILE *music_log(void)                             /* where the music requests are listed (NULL = nowhere) */
+{
+    if (!mods_music_log && getenv("G4MUSICLOG")) mods_music_log = stderr;   /* (test aid: on the console) */
+    return mods_music_log;
+}
 static char music_dir[1024];
 enum { MUS_G4 = 0, MUS_G2_LEVEL = 0x100, MUS_G2_TREASURE, MUS_G2_SECRET, MUS_G2_ATTRACT, MUS_SLOTS };
 static music_track mus_tab[MUS_SLOTS]; static uint8_t mus_tried[MUS_SLOTS];
 static int mus_cur = -1;                                 /* the slot playing as MP3, -1 none */
+static char mus_set[128];                                /* the music set (g4music.h): "" the MP3s in "music", "original"
+                                                           none, else a folder inside "music" */
+static int mus_set_changed;
+static int mus_want_t_get(void);                              /* a new set: play_tick starts the tune again from it */
 static const music_track *music_slot(int id)
 {
     if (id < 0 || id >= MUS_SLOTS) return NULL;
     if (!mus_tried[id]) {
         static const char *g2n[] = { "g2_level", "g2_treasure", "g2_secret", "g2_attract" };
         char p[1200]; mus_tried[id] = 1;
-        if (id < 0x100) snprintf(p, sizeof p, "%smusic/g4_%02X.mp3", music_dir, id);
-        else snprintf(p, sizeof p, "%smusic/%s.mp3", music_dir, g2n[id - 0x100]);
-        if (!music_decode(p, &mus_tab[id]) && id < 0x100) {   /* no MP3: the track recorded by --extract-music */
+        char sub[160]; snprintf(sub, sizeof sub, "%s%s", mus_set, mus_set[0] ? "/" : "");
+        if (id < 0x100) snprintf(p, sizeof p, "%smusic/%sg4_%02X.mp3", music_dir, sub, id);
+        else snprintf(p, sizeof p, "%smusic/%s%s.mp3", music_dir, sub, g2n[id - 0x100]);
+        if ((!strcmp(mus_set, "original") || !music_decode(p, &mus_tab[id])) && id < 0x100) {   /* (a set without this
+                                                           track, or Original: the game's own) */   /* no MP3: the track recorded by --extract-music */
             snprintf(p, sizeof p, "%sg4_music.bin", music_dir);
             music_extracted(p, id, &mus_tab[id]);
         }
@@ -1935,12 +2722,30 @@ static int music_mp3(int id)                             /* start slot id (loope
 {
     const music_track *m = mods_online ? NULL : music_slot(id);
     if (!m) return 0;
+    if ((mus_cur != id || !audio_music_playing()) && music_log()) fprintf(music_log(), "f%ld music: %s %X starts (%s)\n", cur_frame,
+        m->gain ? "recording" : !mus_set[0] ? "MP3" : mus_set, id, m->loop ? "loops" : "once");   /* (MP3s have gain 0; the set's name) */
     if (mus_cur != id || !audio_music_playing())
         audio_music_play_ex(m->pcm, m->frames, m->channels, m->rate, m->loop, m->loop_at, m->gain ? m->gain : audio_music_gain);
     mus_cur = id;
     return 1;
 }
 static void music_mp3_stop(void) { audio_music_stop(); mus_cur = -1; }
+const char *mods_music_base(void) { return music_dir; }   /* the folder holding "music" */
+const char *mods_music_set_get(void) { return mus_set; }
+void mods_music_set(const char *set)                     /* choose a music set (start-up, launcher, pause menu, CAMP) */
+{
+    int i;
+    if (!set || !strcmp(set, mus_set)) return;
+    snprintf(mus_set, sizeof mus_set, "%s", set);
+    {   int t = mus_want_t_get();                        /* start it again only if it is still going: an MP3 / recording
+                                                           playing, or the game's own playing a looping tune (the "once"
+                                                           tunes -- title, treasure rooms, Betrayer, Explosion -- have ended) */
+        mus_set_changed = mus_cur >= 0 ? audio_music_playing() : !(t <= 4 || t == 0x10 || t == 0x11);
+    }
+    if (mus_cur >= 0) music_mp3_stop();                  /* (the mixing runs on this thread: nothing plays them now) */
+    for (i = 0; i < MUS_SLOTS; i++) { if (mus_tab[i].pcm) music_track_free(&mus_tab[i]); mus_tried[i] = 0; }
+    if (music_log()) fprintf(music_log(), "f%ld music: set \"%s\"\n", cur_frame, music_set_label(mus_set));
+}
 static void mus_follow(int what)                       /* the game's own music commands (see mcmd0..5) */
 {
     if (mus_cur < 0) return;
@@ -1982,13 +2787,14 @@ static int g2_sounds_off(void) { return level_set_g3 && !mods_quest_nes(); }
 static void g2_say(int phrase)                         /* queue one phrase (after what is playing) */
 {
     const uint8_t *e; uint32_t off, len;
-    if (!g2_voice || phrase < 0 || phrase >= g2_voice_n) return;
+    if (!g2_voice || phrase < 0 || phrase >= g2_voice_n || rd8(0xFFE820)) return;   /* ($FFE820: the attract demo, which
+                                                          Gauntlet 4 keeps silent -- user 2026-12-06 */
     e = g2_voice + 8 + 8 * phrase;
     off = (uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3];
     len = (uint32_t)e[4] << 24 | (uint32_t)e[5] << 16 | (uint32_t)e[6] << 8 | e[7];
     if ((long)off + (long)len > g2_voice_size) return;
     audio_voice_queue((const int8_t *)(g2_voice + off), len, (uint32_t)g2_voice_rate);
-    if (getenv("G4VOICELOG")) fprintf(stderr, "narration: phrase %d (%u samples)\n", phrase, len);
+    if (getenv("G4VOICELOG")) fprintf(stderr, "f%ld narration: phrase %d (%u samples)\n", cur_frame, phrase, len);
 }
 /* The Gauntlet II sound effects (g2_sfx.bin, made by the launcher from the player's gauntlet2.zip:
    g2sfx.cpp runs the arcade sound board): effect n = sound-test number n. rate_pct 100 = as recorded. */
@@ -2007,17 +2813,56 @@ static void g2_fx_load(const char *path)
 static void g2_fx_cut(int n, int rate_pct, int frames)  /* frames > 0: play at most that long */
 {
     const uint8_t *e; uint32_t off, len;
-    if (g2_sounds_off() || !g2_fxdata || n <= 0 || n >= g2_fxn) return;
+    if (g2_sounds_off() || !g2_fxdata || n <= 0 || n >= g2_fxn || rd8(0xFFE820)) return;   /* (not in the attract demo:
+                                                          Gauntlet 4 plays it silent, $FFE820 -- user 2026-12-06: "the
+                                                          Gauntlet II intro is spamming and overlapping") */
     e = g2_fxdata + 8 + 8 * n;
     off = (uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3];
     len = (uint32_t)e[4] << 24 | (uint32_t)e[5] << 16 | (uint32_t)e[6] << 8 | e[7];
     if (!len || (long)off + 2L * len > g2_fxsize) return;
     if (frames > 0 && (uint32_t)frames * (uint32_t)g2_fxrate / 60u < len) len = (uint32_t)frames * (uint32_t)g2_fxrate / 60u;
+    if ((n == 43 || n == 44 || n == 58) && rate_pct == 100) {   /* (58 too: user 2026-12-07) */      /* moving walls / a reflected shot: each copy that overlaps one
+                                                           still playing at another pitch (user 2026-12-07: "originally had
+                                                           different pitches when played concurrent"; the steps are a guess) */
+        static const int step[4] = {100, 119, 89, 133};
+        rate_pct = step[audio_sfx_count((const int16_t *)(g2_fxdata + off)) & 3];
+    }
     audio_sfx_play((const int16_t *)(g2_fxdata + off), len, (uint32_t)(g2_fxrate * rate_pct / 100));
     if (getenv("G4VOICELOG")) fprintf(stderr, "effect %d (%d%%)\n", n, rate_pct);
 }
 static void g2_fx_pitch(int n, int rate_pct) { g2_fx_cut(n, rate_pct, 0); }
 static void g2_fx(int n) { g2_fx_pitch(n, 100); }
+static void g2_fx_stop(int n)                          /* stop effect n wherever it plays */
+{
+    const uint8_t *e;
+    if (!g2_fxdata || n <= 0 || n >= g2_fxn) return;
+    e = g2_fxdata + 8 + 8 * n;
+    audio_sfx_stop_clip((const int16_t *)(g2_fxdata + ((uint32_t)e[0] << 24 | (uint32_t)e[1] << 16 | (uint32_t)e[2] << 8 | e[3])));
+}
+/* Shooting poison (arcade 0x4B8B0 / main loop 0x40EB0): effect 55 (an 8 s recording) loops while the monsters
+   are slowed, 56 sounds 30 frames before the end, then 57 stops it. Sound only (host side). */
+static int slow_timer;
+static void slow_sound_tick(void)
+{
+    static int on; static long at;
+    if (slow_timer > 30) {
+        if (!on || cur_frame - at >= 480 || cur_frame < at) { g2_fx_stop(55); g2_fx(55); on = 1; at = cur_frame; }
+    } else if (slow_timer == 30 && on == 1) { g2_fx_stop(55); g2_fx(56); on = 2; }
+    else if (slow_timer <= 0 && on) { g2_fx_stop(55); g2_fx_stop(56); on = 0; }
+}
+/* A lobber throws (arcade 0x41A14: effect 73). Gauntlet 4's thrown rocks are projectile slots $FFA834 (0x1C each)
+   with +2 = 4 (sorcerers' fireballs: 0, silent in the arcade too); a slot that was free last frame = a new throw. */
+static void rock_sound_tick(void)
+{
+    static uint8_t was[8]; int k, n = 0;
+    for (k = 0; k < 8; k++) {
+        uint32_t s = 0xFFA834 + 0x1Cu * (uint32_t)k;
+        uint8_t now = rd8(s) && rd16(s + 2) == 4;
+        if (now && !was[k]) n++;
+        was[k] = now;
+    }
+    if (n && !level_set_g3) { g2_fx(73); if (getenv("G4VOICELOG")) fprintf(stderr, "f%ld lobber throws\n", cur_frame); }
+}
 static void g2_say_hero(int slot)                      /* "Red Warrior", "Blue Elf", ... */
 {
     extern int16_t g4_hero_class_tab[4];
@@ -2148,7 +2993,14 @@ static int in_room, room_goal, room_timer, room_started, room_open, room_done, r
    grows each time it comes back to 105. 20/24/25/26 s by players (0x57358, 0x44F2C), the maze's
    own exits; out in time: 100 x coins x treasures (0x4D578, confirmed on the user's 2017 stream),
    else "NO BONUS !!". Secret rooms: 5,000 x coins each (0x4D748, by elimination). */
-static int room_kind, room_maze, troom_count = -1, troom_next = 0x68, troom_step;
+/* Gauntlet II narration traced in the arcade program (2026-12-04; sound test N -> clip as in G2_SOUND_TEST.txt) */
+static long g2_hint_said = -100;                         /* frame a hint box spoke (the shot-food / -potion lines wait) */
+static int food_run[4];                                  /* $904AF6: foods eaten in a row by one player */
+static unsigned g2_rnd(unsigned n, unsigned salt)        /* game state only (lockstep) */
+{
+    return (unsigned)(rd16(0xFFE7E8) ^ (uint16_t)(cur_frame * 7) ^ (uint16_t)(salt * 0x9E37u)) % n;
+}
+static int room_kind, room_maze, troom_count = -1;
 static int mult[4] = {1, 1, 1, 1}; static uint32_t last_score[4];
 static void trick_performed(int p, long frame);
 static int tc_hit[4], pushes_left = 2;       /* secret tricks 9 and 0x0F (see exit_goal_met) */
@@ -2162,7 +3014,7 @@ static int magic_saved_n, magic_saved_cell[48], magic_saved_k[48]; static long m
    -50 health (0x51C3E), "POISONED: YOU ARE DIZZY": disoriented 10-20 s (user) -- Gauntlet 4's
    CONFUSE TILE effect; eating ordinary food cures it at once (user). Shooting it: monsters slowed for 600 frames (0x4B8B0, "SHOOTING POISON SLOWS
    MONSTERS"; here they move every other frame). Carried by a Gauntlet 4 food cell (0x22). */
-static uint32_t poison_obj; static int poison_cell = -1, slow_timer, dizzy[4], item_pending;
+static uint32_t poison_obj; static int poison_cell = -1, dizzy[4], item_pending;   /* (slow_timer: above) */
 static struct { uint32_t obj; int cell; } g3_poison[64]; static int n_g3_poison, g3_poison_pending;   /* GAUNTLET III */
 static int poison_gone(void);
 static void tr_level_reset(void);
@@ -2188,10 +3040,12 @@ static void g2_order_step(void)
    Returns 1 (so it can sit in the secret-room test); sets troom_due. G4TROOM=n (test aid): the
    countdown starts at n at level 1 and rooms may come from level 2. */
 static int troom_due;
+static int hpot_count, hpot_due;                                   /* $904B7E: levels until the next hidden potion (see hidden_potion) */
 static int troom_tick(int count)
 {
     int lvl = g2o_exit6 ? 6 : count, from = getenv("G4TROOM") ? 1 : 6;
     if (!in_room && lvl > from && troom_count > 0) troom_count--;   /* the maze just finished */
+    if (!in_room && lvl > 6 && hpot_count > 0) hpot_count--;        /* (the hidden potion's too: 0x4A76C) */
     if (lvl == 6 && from == 6) troom_count = 3 + rd16(0xFFE7E8) % 3;
     if (lvl > from && troom_count < 0) troom_count = 3 + rd16(0xFFE7E8) % 3;   /* started past level 6 */
     troom_due = lvl > from && troom_count == 0;
@@ -2207,7 +3061,7 @@ static int g2_order_maze(int count)                       /* maze number (1-base
         dragon_intro_done = 0;
         g2_music_room = -1;                               /* set again by the game's level-1 music */
         troom_count = getenv("G4TROOM") ? atoi(getenv("G4TROOM")) : -1;   /* set at level 6 (troom_tick) */
-        troom_due = 0;
+        troom_due = 0; hpot_count = 0;
         if (g2o_last_count >= 6) g2o_continue = g2o_idx;  /* where the last game ended */
         g2o_idx = count == 8 ? 7 : 0;                     /* "start on level 8" keeps maze 8 */
         g2o_exit6 = 0;
@@ -2247,7 +3101,7 @@ static int g2_order_maze(int count)                       /* maze number (1-base
 }
 
 static int g2_level_features(void);
-static uint8_t g2_cell[1024], g2_aux[1024]; static int g2_wall_style, g2_floor_style; static long floor_frame; static uint16_t floor_cram[3];   /* the floor colours (CRAM 0x35-0x37) when the floor was set up */   /* style | wall colour set << 4 (row-0 marker 34) */
+static uint8_t g2_cell[1024], g2_aux[1024], g2_mark[6]; static int g2_wall_style, g2_floor_style; static long floor_frame; static uint16_t floor_cram[3];   /* the floor colours (CRAM 0x35-0x37) when the floor was set up */   /* style | wall colour set << 4 (row-0 marker 34) */
 static uint32_t g2_cell_rec;
 /* GAUNTLET III's maze order (the Atari program, $1245/$11FB): levels 1-7 play mazes 1-7; from level 8
    the others in a shuffled order ($0700, $1483), and a treasure room (a random one of the last mazes)
@@ -2301,7 +3155,8 @@ static int mix_order_maze(int count, int *set)
         int q, normal = lset[1].normal;
         for (q = 0; q < 4; q++) { mult[q] = 1; last_score[q] = 0; }
         in_room = 0; room_pending = -1; room_kind = 0; dragon_intro_done = 0; g2_music_room = -1;
-        troom_count = -1; troom_due = 0; g2o_exit6 = 0;
+        troom_count = -1; troom_due = 0; g2o_exit6 = 0; memset(food_run, 0, sizeof food_run);
+        if (mods_online || net_active) { troom_next = 0x68; troom_step = 0; }   /* (online: the same on every computer) */
         mix_n = 0;
         for (i = 8; i <= MIX_G1_LAST; i++) mix_perm[mix_n++] = 0 << 8 | i;
         for (i = 8; i <= 102 && i <= lset[0].count; i++) mix_perm[mix_n++] = 1 << 8 | i;
@@ -2347,8 +3202,12 @@ static int mix_order_maze(int count, int *set)
    none, off screen (0x80; with bit 0x04 it becomes 0x02), shots stun others (0x01), shots hurt
    others (0x02), fake exits (0x40), and 8 rules with no message (0x10000-0x400000, 0x1000000).
    The 7 bits 0x10000 << k are FAST MONSTERS (0x40EFA: each picks the movement step of one kind
-   of monster, 0x100 instead of 0x80 -- twice as fast; read by kind at 0x4126A); kind k assumed in
-   Gauntlet II's code order: ghost, grunt, demon, lobber, sorcerer, super sorcerer, Death. Here
+   of monster, 0x100 instead of 0x80 -- twice as fast; read by kind at 0x4126A). TRACED 2026-12-04: the
+   list is on the stack after 3 fixed 0x80 entries are pushed, then bits 6..0; 0x4126A reads entry
+   ((playfield code & 0xFC) - 0x48) / 4 = Gauntlet II maze code - 0x12: bit 0 ghost (12), 1 grunt (13),
+   2 demon (14), 3 lobber (15), 4 sorcerer (16), 5 code 17 (only one cell each in secret rooms 116/117;
+   converted to a grunt here -> no effect), 6 Death (18); acid (19), super sorcerer (1A), IT (1B) are
+   never fast. Here
    that kind's Gauntlet 4 routine runs twice a frame (monster_step). Off screen 0x80: Gauntlet 4's own
    per-maze free-camera flag (record byte 7 bit 6), see level_ptr. 0x1000000 (it only patches the
    list's top bytes) acts as no rule. Test aids: G4RULELEVEL=L, G4RULEPICK=0..12. */
@@ -2466,6 +3325,7 @@ static void level_ptr(M68K *c)                           /* 0x40D8 */
         if (rd16(0xFFE760) != last_count || lv != last_lv) {
             const char *fm = getenv("G4MIRROR");
             last_count = rd16(0xFFE760); last_lv = lv; fresh = 1;
+            if (getenv("G4FRESHLOG")) fprintf(stderr, "f%ld new maze: count %d lv %d (from %06X)\n", cur_frame, last_count, lv, (unsigned)rd32(c->a[7]));   /* test aid */
             version = fm ? atoi(fm) & 3 : (int)((rd16(0xFFE7E4) >> 4) & 3);
         }
         rec = G2_BASE + rd32(G2_BASE + 72 + 4u * (uint32_t)((lv - 1) * g2_versions + (g2_versions > 1 ? version : 0)));
@@ -2474,8 +3334,15 @@ static void level_ptr(M68K *c)                           /* 0x40D8 */
         if (fresh) {
             fresh = 0;
             if (patched) { wr8(patched + 7, patched_opts); patched = 0; }   /* undo the last random wrap */
+            rnd_rule = 0;                                    /* (fixed 2026-12-05: the reset below used the last maze's rule,
+                                                               and this maze's came after it -- fake exits never appeared) */
             g2_cell_rec = 0; g2_level_features();            /* this maze's extras (rule markers), fresh */
             rnd_rule = level_set_g3 ? 0 : random_rule(lv, last_count, g2_cell[11] == 33);
+            rule_apply();
+            if (!level_set_g3 && (!in_room || room_kind == 1) && (mods_no_music || audio_vol_music == 0))
+                g2_fx(in_room ? 59 : 66);                /* the arcade's maze-start tune (0x48148; ordinary mazes) or the
+                                                            secret-room tune (59, 0x4818A), in place of the music when it
+                                                            is off (user 2026-12-05); treasure rooms: none, as the arcade */
             if ((rnd_rule & 0x30) && zoom_tier_f() >= 512 * 1000 / 224
                 && !(mods_online ? (net_upg[0][SB_ULT] >> 4) & 1 : host_screen_wrap())) {   /* (launcher option Screen wrap
                                                           keeps them; online the host's) */   /* SEE ENTIRE MAP owned: no wrap from a
@@ -2572,14 +3439,14 @@ static void map_remap(M68K *c)                           /* 0x19340: cells at A4
     for (i = 32; i < 0x400; i++) if (g2_cell[i] == 18 && rd8(a + i) == 0x04) wr8(a + i, 0x06);   /* exit to 6: the
                                                        "EXIT TO 8" tile; the overlay turns its 8 into a 6 */
     if (g2_level_features()) {                           /* Gauntlet II maze rules on traps (0x439B0, 0x43BA0) */
-        int r = rd16(0xFFE7E8), shift = g2_cell[2] == 17 ? r % 3 : 0, g = (r / 3) % 3, open = 0;
+        int r = rd16(0xFFE7E8), shift = g2_mark[2] == 17 ? r % 3 : 0, g = (r / 3) % 3, open = 0;
         if (shift)                                      /* rule 0x08: trap n opens group (n + shift) mod 3 */
             for (i = 0; i < 0x400; i++) {
                 int t = rd8(a + i);
                 if (t >= 0x14 && t <= 0x16) wr8(a + i, (uint8_t)(0x14 + (t - 0x14 + shift) % 3));
             }
-        if (g2_cell[0] == 13) open |= 1 << g;            /* rule 0x1000: one group starts open */
-        if (g2_cell[1] == 16) { int h = (r / 9) % 3; open |= 1 << h | 1 << (h + 1) % 3; }   /* 0x2000: two */
+        if (g2_mark[0] == 13) open |= 1 << g;            /* rule 0x1000: one group starts open */
+        if (g2_mark[1] == 16) { int h = (r / 9) % 3; open |= 1 << h | 1 << (h + 1) % 3; }   /* 0x2000: two */
         for (i = 0; i < 0x400; i++) {
             int t = rd8(a + i);
             if ((t >= 0x0A && t <= 0x0C && open >> (t - 0x0A) & 1) || (t >= 0x14 && t <= 0x16 && open >> (t - 0x14) & 1))
@@ -2616,7 +3483,8 @@ static const char *hero_name_of(int slot)              /* player slot -> the her
 static int g2_give_pending;              /* test aid G4G2GIVE=5..9: player 1 gets that amulet once alive */
 static long cycle_frame = -1;              /* last cycling step (cur_frame: declared at the top) */
 static int cycle_timer, cycle_phase, random_timer;
-static int teleport_to[4];
+static void tp_crowd_aid(void);
+static int teleport_to[4]; static void push_off(int cell);   /* (GAUNTLET III transporters, below) */
 /* acid puddles: pixel position, direction of travel (0 none), touch cool-down per hero */
 static struct { int x, y, dx, dy, stun; } acid[64];   /* stun: frames left frozen by magic */
 static int n_acid, acid_cool[4];
@@ -2630,6 +3498,9 @@ static int drop_item;
 
 /* exits (Gauntlet II rules 0x8000/0x4000/0x40): the exit spots, which is real, the move timer */
 static short exit_pos[256]; static int n_exits, exit_real = -1, exit_timer, exits_done, exit_moves, fake_cool;
+#define DRAGON_HITS 10                                  /* head hits to slay it: the arcade's is 9 (0x5418E), the port
+                                                           had assumed 20; user 2026-12-05: 14, then 10 (with the arcade's
+                                                           "only while it breathes" rule, dragon_hit) */
 /* the dragon: bottom-left cell of its 2x2 block (-1 none), head hits left, breath cool-down */
 static struct { int cell, hp, cool, placed, breath; uint32_t fb; int fb_x0, fb_y0; } dragon;   /* fb: its fireball's slot */
 static int dragon_pic = 1, dragon_awake, dragon_aim, dragon_face;   /* the dragon's look (see dragon_look); face 0 W 1 E 2 S 3 N */
@@ -2645,6 +3516,13 @@ static int g2_level_features(void)
     uint32_t rec = rd32(0xFFE75C); int k, n, i;
     if (!is_g2_record(rec) || rd8(G2_BASE + 7) < 1) return 0;
     if (rec == g2_cell_rec) return 1;
+    {   static int listed;                                 /* test aid: G4G2MARKS lists the mazes' row-0 markers once */
+        if (getenv("G4G2MARKS") && !listed++)
+            for (k = 0; k < g2_count * g2_versions; k++) {
+                uint32_t ex = G2_BASE + rd32(G2_BASE + 72 + 4u * (uint32_t)(g2_count * g2_versions + k));
+                for (i = 0; i < rd16(ex); i++) if ((rd16(ex + 2 + 4u * (uint32_t)i) & 0x3FF) < 6)
+                    fprintf(stderr, "maze record %d: marker %d at cell %d\n", k, rd8(ex + 4 + 4u * (uint32_t)i), rd16(ex + 2 + 4u * (uint32_t)i) & 0x3FF);
+            } }
     memset(g2_cell, 0, sizeof g2_cell); memset(g2_aux, 0, sizeof g2_aux); g2_cell_rec = rec;
     for (k = 0; k < g2_count * g2_versions; k++)
         if (G2_BASE + rd32(G2_BASE + 72 + 4u * (uint32_t)k) == rec) {
@@ -2656,8 +3534,13 @@ static int g2_level_features(void)
             }
             break;
         }
+    memcpy(g2_mark, g2_cell, sizeof g2_mark); memset(g2_cell, 0, sizeof g2_mark);   /* row-0 cells 0-5: the trap and exit
+                                                           rule markers (13 16 17 26 27 28), read during play -- kept apart:
+                                                           marker 26 is also the poison's feature number, so a cider jug was
+                                                           drawn in the top wall (user 2026-12-02/04, GII 95 screenshot) */
     inv_rule = (g2_cell[9] == 31 ? 1 : 0) | (g2_cell[10] == 32 ? 2 : 0); g2_cell[9] = g2_cell[10] = 0;
-    g2_wall_style = g2_cell[12] == 34 ? g2_aux[12] : 0; g2_cell[12] = 0; g2_aux[12] = 0;   /* Gauntlet II wall style 6-15 (+ colour << 4) */
+    g2_wall_style = g2_cell[12] == 34 ? 0x100 | g2_aux[12] : 0; g2_cell[12] = 0; g2_aux[12] = 0;   /* Gauntlet II wall style (+ colour << 4;
+                                                           0x100 = present: since 2026-12-04 every maze, styles 0-5 too) */
     g2_floor_style = g2_cell[13] == 35 ? 0x100 | g2_aux[13] : 0; g2_cell[13] = 0; g2_aux[13] = 0;   /* floor style (+ colour << 4) */
     n_super = 0; super_found = 0;                         /* found on the first frame of play */
     memset(&thief, 0, sizeof thief);
@@ -3115,11 +3998,12 @@ static void idle_tick(M68K *c)
     if (total != idle_score) { idle_score = total; idle_frames = 0; }   /* a kill (or other points) */
     {   const char *t = getenv("G4IDLE");                  /* test aid: a shorter idle time, in frames */
         if (++idle_frames < (t ? atoi(t) : 21000)) return; }
-    idle_done = 1;
+    idle_done = 1; total = 0;                          /* (now: walls changed) */
     for (i = 32; i < 1024; i++) {
         int k = rd8(0xFFE246 + i);
-        if (k >= 0x09 && k <= 0x0C) set_cell(c, (int)i, 0x04);
+        if (k >= 0x09 && k <= 0x0C) { set_cell(c, (int)i, 0x04); total++; }
     }
+    if (total) g2_fx(39);                             /* arcade 0x4AD26: effect 39 if a wall changed */
     snprintf(banner, sizeof banner, "ALL WALLS ARE NOW EXITS"); banner_until = cur_frame + 150;
     if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld idle rule: walls -> exits\n", cur_frame);
 }
@@ -3145,6 +4029,13 @@ static void g3_door_tick(M68K *c)
     snprintf(banner, sizeof banner, "ALL DOORS ARE NOW OPEN"); banner_until = cur_frame + 180;
     if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld GAUNTLET III: %d doors opened by the timer\n", cur_frame, n);
 }
+static void rule_apply(void)                           /* the random rule's effects (level 201 on) */
+{
+    pvp_rule |= (int)(rnd_rule & 3);
+    if (pvp_rule == 3) pvp_rule = 1;
+    if ((rnd_rule & 0x40) && g2_mark[3] == 26) g2_mark[5] = 28;   /* fake exits: only where one exit is real */
+    else if (rnd_rule & 0x40) rnd_msg = NULL;
+}
 static void tr_level_reset(void)                       /* a new maze */
 {
     memset(tc_food_shot, 0, sizeof tc_food_shot); memset(tc_wall_shot, 0, sizeof tc_wall_shot);
@@ -3153,10 +4044,7 @@ static void tr_level_reset(void)                       /* a new maze */
     trick_hero = -1; trick_timer = 0;
     tr_goal = (g2_cell[6] & 0x80) ? (g2_cell[6] & 0x7F) : 0; g2_cell[6] = 0;
     pvp_rule = (g2_cell[7] == 29 ? 1 : 0) | (g2_cell[8] == 30 ? 2 : 0); g2_cell[7] = g2_cell[8] = 0;
-    pvp_rule |= (int)(rnd_rule & 3);                   /* the random rule (level 201 on) */
-    if (pvp_rule == 3) pvp_rule = 1;
-    if ((rnd_rule & 0x40) && g2_cell[3] == 26) g2_cell[5] = 28;   /* fake exits: only where one exit is real */
-    else if (rnd_rule & 0x40) rnd_msg = NULL;
+    rule_apply();
     g2_cell[11] = 0;
     idle_frames = 0; idle_done = 0; rule_say = 1;
     g3_door_frames = 0; g3_doors_done = 0;
@@ -3203,6 +4091,23 @@ static int room_condition_met(void)
     }
     return 1;
 }
+static void room_all_out(M68K *c)                       /* every hero still in the room (the active list $FF0B50, count
+                                                          $FF0B60 = n - 1) leaves through the game's own exit (0x6BFE; it
+                                                          skips a hero already leaving: $5A set) */
+{
+    uint32_t list[4]; int k, n = (int16_t)rd16(0xFF0B60) + 1;
+    if (n > 4) n = 4;
+    for (k = 0; k < n; k++) list[k] = rd32(0xFF0B50 + 4u * (uint32_t)k) & 0xFFFFFF;   /* (the list changes as they go) */
+    for (k = 0; k < n; k++) {
+        uint32_t pl = list[k]; M68K save = *c; int cx, cy;
+        if (pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4 || rd16(pl + 0x5A) || (int16_t)rd16(pl + 0xB8) <= 0) continue;
+        cx = ((rd16(pl + 2) + 8) >> 4) & 31; cy = ((rd16(pl + 4) + 8) >> 4) & 31;
+        c->a[0] = pl; c->d[1] = 0x10; c->d[4] = (uint32_t)cx; c->d[5] = (uint32_t)(cy << 5);
+        JSR(c, 0x003D9A, 0x006BFE);
+        save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save;
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld room time up: player %d leaves\n", cur_frame, (int)((pl - 0xFF0040) / 0x2C4));
+    }
+}
 static void room_tick(M68K *c)                         /* from play_tick, in a treasure room */
 {
     const char *t;
@@ -3217,7 +4122,9 @@ static void room_tick(M68K *c)                         /* from play_tick, in a t
         }
         snprintf(banner, sizeof banner, "TREASURE ROOM: %d SECONDS", room_timer / 60);   /* fits the play area */
         banner_until = cur_frame + 180;
-        g2_say(15);                                    /* narration: "welcome to the treasure room" */
+        {   static const short hello[3] = {14, 15, 16};   /* arcade 0x48398: "try and find the way out", "welcome to the
+                                                           treasure room", "you have found my treasure" */
+            g2_say(hello[g2_rnd(3, 21)]); }
         if (getenv("G4MODDEBUG")) fprintf(stderr, "treasure room, %d frames\n", room_timer);
         return;
     }
@@ -3231,28 +4138,37 @@ static void room_tick(M68K *c)                         /* from play_tick, in a t
         if (getenv("G4MODDEBUG")) fprintf(stderr, "secret room, goal %02X, %d frames\n", room_goal, room_timer);
         return;
     }
-    if (room_done) return;
-    if (!room_open && room_kind == 1 && room_condition_met()) room_open_exits(c);
-    if (room_kind == 2 && room_timer == 301) {         /* 5 seconds left in a treasure room, sometimes (user) */
-        static const short hurry[4] = {128, 129, 130, 131};   /* "better hurry!", "time's running out!",
-                                                                  "time's on my side.", "can you make it?" */
-        unsigned r = (unsigned)(rd16(0xFFE7E8) ^ (uint16_t)cur_frame) % 6u;
-        if (r < 4) g2_say(hurry[r]);
+    if (room_done) {                                   /* a hero is out (or time is up): Gauntlet 4 lets each hero leave on
+                                                          their own, so the ones still inside go when the time runs out
+                                                          (user 2026-12-06: in GII 116 only player 1 left, player 2 stayed
+                                                          shut in -- and the idle rule is off in rooms) */
+        if (room_timer > 0 && --room_timer == 0) room_all_out(c);
+        return;
     }
-    if (--room_timer <= 0) {                           /* out of time: no bonus, the room ends */
-        int p;
+    if (!room_open && room_kind == 1 && room_condition_met()) room_open_exits(c);
+    if (--room_timer >= 0 && room_kind == 2 && room_timer % 60 == 0) {   /* a whole second: the arcade's countdown voice
+                                                           (0x4D2DC; clips: 1-10 = ONE..TEN, 11 = ZERO) */
+        static const uint8_t fake[4][5] = {{4, 7, 9, 6, 8}, {3, 4, 5, 6, 7}, {2, 3, 4, 8, 9}, {8, 7, 6, 5, 4}};   /* 0x5AB90 */
+        static const short hurry[4] = {128, 129, 130, 131}, hurry_wait[4] = {1, 2, 2, 2};   /* 0x5AC08, 0x5AC18 */
+        static const short timeout[4] = {11, 127, 11, 135};   /* 0x5ABF8: "zero", "better luck next time", "looks like you lose" */
+        static int taunt, wait;
+        int sec = room_timer / 60;
+        if (sec == 10) {                                 /* now and then (level > 30): a fake countdown */
+            wait = 0; taunt = 0;
+            if (room_maze < 116 && !g2_rnd(16, 4) && rd16(0xFFE760) > 30) taunt = (int)g2_rnd(4, 5) + 1;
+        }
+        if (wait) wait--;
+        else if (taunt && sec >= 6) {
+            g2_say(fake[taunt - 1][sec - 6]);
+            if (sec == 6) { g2_say(g2_rnd(2, 6) ? 134 : 132); wait = 1; taunt = 0; }   /* "fooled you!" / "just kidding!" */
+        } else if (sec == 6 && !g2_rnd(4, 7)) { int r = (int)g2_rnd(4, 8); g2_say(hurry[r]); wait = hurry_wait[r]; }
+        else if (sec == 0) g2_say(timeout[g2_rnd(4, 9)]);
+        else if (sec <= 10) g2_say(sec);                 /* "ten", "nine", ... "one" */
+    }
+    if (room_timer <= 0) {                           /* out of time: no bonus, the room ends */
         room_done = 1;
-        snprintf(banner, sizeof banner, "NO BONUS !!"); banner_until = cur_frame + 150;
-        g2_say(127);                                   /* narration: "better luck next time" */
-        for (p = 0; p < 4; p++)
-            if (hero_alive(p)) {                       /* leave through the game's own exit */
-                uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p; M68K save = *c;
-                int cx = ((rd16(pl + 2) + 8) >> 4) & 31, cy = ((rd16(pl + 4) + 8) >> 4) & 31;
-                c->a[0] = pl; c->d[1] = 0x10; c->d[4] = (uint32_t)cx; c->d[5] = (uint32_t)(cy << 5);
-                JSR(c, 0x003D9A, 0x006BFE);
-                save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save;
-                break;
-            }
+        snprintf(banner, sizeof banner, "NO BONUS !!"); banner_until = cur_frame + 150;   /* (said: see above) */
+        room_all_out(c);
         return;
     }
     if (room_timer % 60 == 0 && cur_frame >= banner_until) {
@@ -3305,10 +4221,31 @@ static void room_exit(int p)                           /* a hero leaves the room
 static void move_hero(uint32_t pl, int cell);
 static void transport_step(int p);
 static void class_fields(int slot);
-static int lowhp_said[4], die_said[4];
+static int warn_said[4], warn_wait[4] = {-1, -1, -1, -1};   /* the arcade's low-health warning 0x487CA ($904ACA, $904ACE) */
+static void g2_low_warn(int p)                           /* "<hero> needs food, badly" / "your life force is running out" /
+                                                           "is about to die", or with 2+ powers half the time "all your
+                                                           powers will be lost"; then not until food and 30 s */
+{
+    static const short line[3] = {24, 28, 31};
+    uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p; int k, n = 0, which;
+    if (warn_said[p] || warn_wait[p] >= 0) return;
+    for (k = 0; k < 6; k++) n += rd16(pl + 0x96 + 2u * (uint32_t)k) != 0;
+    which = (n && g2_rnd(8, 10 + (unsigned)p) > 3 && n > 1) ? 29 : line[g2_rnd(3, 14 + (unsigned)p)];
+    g2_say_hero(p); g2_say(which);
+    warn_said[p] = 1; warn_wait[p] = 1800;
+}
 static long bat_ko_at = -1;                              /* test aid G4BATTLEKO (battle_tune's caller) */
+static void orb_test_warp(int x, int y);
 void mods_after_vblank(long frame)
 {
+    if (getenv("G4NQBOXES") && mods_quest_nes() && rd16(0xFFE842) == 1 && play_frame >= frame - 2) {   /* test aid:
+                                                           G4NQBOXES=1 -- on the hub, player 1 holds all four crystals
+                                                           (+$16D) and visits the four boxes by the Vault, 2 s each;
+                                                           hold Up and shoot: a box takes its crystal when shot) */
+        static const int bx[4][2] = {{12, 3}, {20, 3}, {14, 5}, {18, 5}}; static int n; n++;
+        if (n == 60) wr8(0xFF0040 + 0x16D, 0x0F);
+        if (n >= 120 && n < 600 && n % 120 == 0) orb_test_warp(bx[(n - 120) / 120][0], bx[(n - 120) / 120][1] + 1);
+        if (n % 60 == 30 && n < 900) fprintf(stderr, "f%ld G4NQBOXES: $FFE86A %02X, barrier (16,5) %02X\n", frame, rd8(0xFFE86A), rd8(0xFFE246 + 5 * 32 + 16)); }
     if (getenv("G4KOAT") && frame == atol(getenv("G4KOAT"))) wr16(0xFF0040 + 0xB8, 0);   /* test aid: player 1 health 0 at that frame */
     {   long sf; unsigned long sv;                       /* test aid: G4SCOREAT=frame,score -- player 1's score */
         if (getenv("G4SCOREAT") && sscanf(getenv("G4SCOREAT"), "%ld,%lu", &sf, &sv) == 2 && frame == sf) wr32(0xFF0040 + 0xC6, (uint32_t)sv); }
@@ -3318,10 +4255,19 @@ void mods_after_vblank(long frame)
        floor's colours (a fade at the level's end, a screen change), or after 10 s without it. Not just "the play step
        stopped": during a dragon's death it runs only every few frames, and switching the floor off and on then flashed
        the whole screen several times a second (user 2026-11-29: a seizure risk). */
-    if (mods_floor_on && cur_frame - floor_frame > 2) {
+    if (mods_floor_on && cur_frame - floor_frame > 2 && !in_talk_loop) {   /* (not under a talk box or the castle dragon's
+                                                           death scene: Gauntlet 4's own floor showed there -- 2026-12-09) */
         int k, changed = 0;
         for (k = 0; k < 3; k++) if (host_cram(0x35 + k) != floor_cram[k]) changed = 1;
         if (changed || cur_frame - floor_frame > 600) mods_floor_on = 0;
+    }
+    {   static int was_demo;                             /* the attract demo ($FFE820) has ended: its floors go at once
+                                                          (user 2026-12-06: the menu after it showed darkened floor
+                                                          tiles -- the menu keeps the floor's colours, so the check above
+                                                          waited 10 s) */
+        int demo = rd8(0xFFE820) != 0;
+        if (was_demo && !demo) mods_floor_on = 0;
+        was_demo = demo;
     }
     if (mods_enabled) nes_texts();
     int p;
@@ -3356,6 +4302,7 @@ void mods_after_vblank(long frame)
                 frame, rd32(0xFFE75C), is_g2_record(rd32(0xFFE75C)), n[1], n[2], n[3], n[4], mods_overlay_calls, mods_overlay_hits, 0);
         mods_overlay_calls = mods_overlay_hits = 0;
     }
+    if (mods_enabled) { stats_tick(play_frame >= cur_frame - 1); opt_tick(); }
     cur_frame = frame;
     g2_active = mods_enabled && level_set_g2 && g2_level_features();
     if (getenv("G4SELLOG") && frame >= atol(getenv("G4SELLOG")) && frame <= atol(getenv("G4SELLOG")) + 400 && frame % 20 == 0) {   /* test aid: hero selection */
@@ -3364,7 +4311,7 @@ void mods_after_vblank(long frame)
             fprintf(stderr, " | %06X b4=%d d4=%d d0=%d da=%d 22=%02X 24=%02X", q, rd16(q + 0xB4), rd16(q + 0xD4), rd16(q + 0xD0), rd16(q + 0xDA), rd8(q + 0x22), rd8(q + 0x24)); }
         fprintf(stderr, "\n");
     }
-    if (getenv("G4POSLOG") && frame % 50 == 0)           /* test aid: player 1's position */
+    if (getenv("G4POSLOG") && frame % (getenv("G4POSLOG")[0] == '1' ? 50 : atoi(getenv("G4POSLOG"))) == 0)           /* test aid: player 1's position */
         fprintf(stderr, "f%ld p1 at %d,%d (cell %d,%d)\n", frame, rd16(0xFF0042), rd16(0xFF0044), rd16(0xFF0042) >> 4, rd16(0xFF0044) >> 4);
     if (getenv("G4MIXEXIT") && (level_mix || mods_quest_nes() || rd16(0xFFE838) == 3)) {   /* test aid: G4MIXEXIT=n -- n frames into each level's play,
                                                            player 1 is put on an exit (FULL RANDOMIZER runs) */
@@ -3382,19 +4329,40 @@ void mods_after_vblank(long frame)
         if (++played == n) for (i = 32; i < 1024; i++) if (rd8(0xFFE246 + (uint32_t)i) == code) { move_hero(0xFF0040, i);
             if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld G4TILEWARP: player 1 to cell %d,%d (code %02X)\n", frame, i % 32, i / 32, code); break; }
     }
+    if (getenv("G4G2SEEK") && level_set_g2 && play_frame >= frame - 2) {   /* test aid: G4G2SEEK=m,XX,n or f,NN,n -- n play
+                                                           frames into each maze, player 1 onto the first cell with map code XX
+                                                           (hex) or Gauntlet II feature NN (decimal; 29 = fake exit) */
+        static long played, last = -1; char kind = 0; int code = 0, n = 60, i;
+        sscanf(getenv("G4G2SEEK"), "%c,%x,%d", &kind, &code, &n);
+        if (kind == 'f') sscanf(getenv("G4G2SEEK"), "%c,%d,%d", &kind, &code, &n);
+        if ((long)g2_cell_rec != last) { last = (long)g2_cell_rec; played = 0; }
+        if (++played == n) for (i = 32; i < 1024; i++)
+            if (kind == 'f' ? g2_cell[i] == code : rd8(0xFFE246 + (uint32_t)i) == code) { move_hero(0xFF0040, i);
+                fprintf(stderr, "f%ld G4G2SEEK: player 1 to cell %d,%d\n", frame, i % 32, i / 32); break; }
+    }
     if (getenv("G4NESDOOR") && (mods_quest_nes() || rd16(0xFFE838) == 1) && rd16(0xFFE842) == 1 && play_frame >= frame - 2) {
         /* test aid: G4NESDOOR=area (0 Earth box/FOREST, 1 Water/WATER, 2 Fire/COURT, 3 Wind/DUNGEON, 4 Castle/VAULT)
            puts player 1 into that hub doorway after 60 frames of the hub being played (every hub visit) */
-        static const int door[5] = {11 * 32 + 28, 28 * 32 + 4, 11 * 32 + 4, 28 * 32 + 28, 3 * 32 + 16};
-        static long hub_frames;
-        ++hub_frames;
+        static const int door[6] = {11 * 32 + 28, 28 * 32 + 4, 11 * 32 + 4, 28 * 32 + 28, 3 * 32 + 16, 31 * 32 + 16};   /* 5: the Magical Room */
+        static long hub_frames, hub_last;
+        if (frame > hub_last + 30) hub_frames = 0;   /* (a new hub visit: the count again) */
+        hub_last = frame; ++hub_frames;
+        if (hub_frames == 30 && getenv("G4NQPROG")) {     /* test aid: G4NQPROG=e869,e86a,e878 (hex) -- Labyrinth progress */
+            unsigned a = 0, b = 0, d = 0; sscanf(getenv("G4NQPROG"), "%x,%x,%x", &a, &b, &d);
+            wr8(0xFFE869, (uint8_t)a); wr8(0xFFE86A, (uint8_t)b); wr8(0xFFE878, (uint8_t)d); }
+        if (getenv("G4NESDOOR2") && frame > 6000 && hub_frames == 400)   /* test aid: G4NESDOOR2=n -- player 1 into door n
+                                                           (5 = the Magical Room) 400 frames into a hub visit after f6000 */
+            move_hero(rd32(0xFF0B50), door[atoi(getenv("G4NESDOOR2")) % 6]);
         if (hub_frames >= 60 && hub_frames < 60 + 4 * 30 && (hub_frames - 60) % 30 == 0) {   /* every hero, one by one */
             int k = (int)(hub_frames - 60) / 30;
-            if (k <= (int16_t)rd16(0xFF0B60)) move_hero(rd32(0xFF0B50 + 4u * (uint32_t)k), door[atoi(getenv("G4NESDOOR")) % 5]);
+            if (k <= (int16_t)rd16(0xFF0B60)) move_hero(rd32(0xFF0B50 + 4u * (uint32_t)k), door[atoi(getenv("G4NESDOOR")) % 6]);
         }
-        if (rd16(0xFFE842) != 1) hub_frames = 0;
     }
     if (!g2_active) return;
+    if (getenv("G4TPCROWD")) tp_crowd_aid();
+    if (getenv("G4GRIDLOG") && cur_frame == atol(getenv("G4GRIDLOG"))) {   /* test aid: the collision grid's entries */
+        int m; for (m = 32; m < 1024; m++) { uint32_t e = rd32(0xFFC246 + 4u * (uint32_t)m);
+            if (e) fprintf(stderr, "grid (%d,%d) %08X type %04X\n", m & 31, m >> 5, e, (e & 0xFFFFFF) >= 0xFF0000 ? rd16(e & 0xFFFFFF) : 0xFFFF); } }
     if (n_acid && play_frame == frame - 1 && !in_pause_loop) acid_step(frame);   /* only while the maze is played */
     if ((n_it || it_player >= 0) && play_frame == frame - 1 && !in_pause_loop) it_step(frame);
     if (getenv("G4ACIDLOG") && play_frame == frame - 1 && !in_pause_loop) acid_overlap_log(frame);
@@ -3417,9 +4385,13 @@ void mods_after_vblank(long frame)
     if (p == 4) play_frame = -10000;                    /* nobody alive: game over or back to the menus */
     for (p = 0; p < 4; p++)
         if (teleport_to[p]) {
+            if (mods_quest_nes()) push_off(teleport_to[p] - 1);   /* a monster on the landing cell is displaced */
             move_hero(0xFF0040 + 0x2C4u * (uint32_t)p, teleport_to[p] - 1); teleport_to[p] = 0;
         }
-    if (getenv("G4G2WARP") && cur_frame - play_frame <= 2) {   /* test aid: G4G2WARP=x,y puts player 1 there once */
+    {   const char *w2 = getenv("G4WARP2AT"); int x2, y2;   /* test aid: G4WARP2AT=frame,x,y puts player 2 there */
+        if (w2 && sscanf(w2, "%*d,%d,%d", &x2, &y2) == 2 && cur_frame == atol(w2)) move_hero(0xFF0040 + 0x2C4, (y2 & 31) * 32 + (x2 & 31)); }
+    if (getenv("G4G2WARP") && (getenv("G4WARPAT") ? cur_frame == atol(getenv("G4WARPAT")) : cur_frame - play_frame <= 2)) {   /* test aid:
+                                                          G4G2WARP=x,y puts player 1 there once (G4WARPAT=frame: then) */
         static uint32_t warped_rec; static int warps;
         int x = 0, y = 0;
         if (warped_rec != g2_cell_rec && !(getenv("G4WARPONCE") && warps++) && sscanf(getenv("G4G2WARP"), "%d,%d", &x, &y) == 2) {
@@ -3434,18 +4406,49 @@ void mods_after_vblank(long frame)
             if (!rd8(0xFFE7B6)) cx = cx < 5 ? 5 : cx > 0x134 ? 0x134 : cx;
             if (!rd8(0xFFE7B7)) cy = cy < 1 ? 1 : cy > 0x127 ? 0x127 : cy;
             wr16(0xFFE73C, (uint16_t)(cx & 0x1FF)); wr16(0xFFE73E, (uint16_t)(cy & 0x1FF));
+            if (getenv("G4CAMOFF")) cx -= atoi(getenv("G4CAMOFF"));   /* test aid: the camera that far left of the hero
+                                                           (a hero that outran it -- the zoomed camera check) */
             wr16(0xFFE740, (uint16_t)(cx & 0x1FF)); wr16(0xFFE742, (uint16_t)(cy & 0x1FF));
         }
     }
     {   static int done;                                   /* test aid: G4HEALTH=n sets player 1's health once in play */
         if (getenv("G4HEALTH") && !done && play_frame == frame - 1 && (int)rd16(0xFF0040 + 0xB8) > 0) { wr16(0xFF0040 + 0xB8, (uint16_t)atoi(getenv("G4HEALTH"))); done = 1; } }
-    for (p = 0; p < 4; p++) {                            /* narration: health falling; said again after a recovery */
-        int hp = (int)rd16(0xFF0040 + 0x2C4u * (uint32_t)p + 0xB8);
-        if (hp > 600) lowhp_said[p] = die_said[p] = 0;
-        else if (hp > 0 && hp <= 100 && !die_said[p] && level_set_g2 && g2_active && play_frame == frame - 1) {
-            die_said[p] = 1; g2_say_hero(p); g2_say(31);    /* "... is about to die" */
-        }
+    if (getenv("G4DRAIN") && play_frame == frame - 1 && (int)rd16(0xFF0040 + 0xB8) > 0) {   /* test aid: G4DRAIN=amount,seconds
+                                                           -- player 1 loses that much health once a second, that many times */
+        static int left = -1, amt; static long t;
+        if (left < 0) { left = 0; sscanf(getenv("G4DRAIN"), "%d,%d", &amt, &left); }
+        if (left > 0 && ++t % 60 == 0) { int hp = (int)rd16(0xFF0040 + 0xB8) - amt; wr16(0xFF0040 + 0xB8, (uint16_t)(hp < 1 ? 1 : hp)); left--; }
     }
+    if (level_set_g2 && g2_active && play_frame == frame - 1 && !rd16(0xFFE7EA))
+        for (p = 0; p < 4; p++) {                        /* the arcade's per-player damage watch (0x50E34, once a second):
+                                                           low-health warning when health < 200 (0x46774) or < 500 and the
+                                                           last second's damage x 4 > health; after a streak of heavy
+                                                           damage (> 20 a second, average > 80 over 4+ s), on the first
+                                                           quieter second: "that was a heroic effort" / "I've not seen
+                                                           such bravery" (0x5B724), then 10 s quiet */
+            static int prev_hp[4], dmg[4], tick[4], n_s[4], sum[4], quiet[4];
+            int hp = (int)rd16(0xFF0040 + 0x2C4u * (uint32_t)p + 0xB8);
+            if (!hero_alive(p) || hp <= 0) { prev_hp[p] = 0; dmg[p] = tick[p] = n_s[p] = sum[p] = quiet[p] = 0; continue; }
+            if (prev_hp[p] > 0 && hp < prev_hp[p] - 1) dmg[p] += prev_hp[p] - hp;   /* (not the 1-point health drain) */
+            prev_hp[p] = hp;
+            if (warn_wait[p] >= 0) warn_wait[p]--;
+            if (hp < 200) g2_low_warn(p);
+            if (quiet[p] > 0) { if (--quiet[p] == 0) n_s[p] = sum[p] = 0; dmg[p] = 0; continue; }
+            if (++tick[p] < 60) continue;
+            tick[p] = 0; n_s[p]++;
+            if (hp < 500 && dmg[p] * 4 > hp) g2_low_warn(p);
+            if (dmg[p] > 20) { sum[p] += dmg[p]; if (sum[p] > 32000) sum[p] = 32000; }
+            else {
+                int avg = sum[p] / n_s[p];
+                if (avg > 80 && n_s[p] > 3) {
+                    static long said_rec = -1;             /* GAUNTLET III: once per room (user 2026-12-08: heard "a lot") */
+                    if (!mods_quest_nes() || said_rec != (long)g2_cell_rec) g2_say(g2_rnd(2, 20) ? 34 : 35);
+                    if (mods_quest_nes()) said_rec = (long)g2_cell_rec;
+                    quiet[p] = 600; }
+                else if (avg < 60) n_s[p] = sum[p] = 0;
+            }
+            dmg[p] = 0;
+        }
     if (rd16(0xFFE7EA)) return;                          /* a hint box holds the game: timers wait too */
     for (p = 0; p < 4; p++) {
         uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p;
@@ -3469,7 +4472,7 @@ void mods_after_vblank(long frame)
             }
             {   static const short said[5] = {183, 181, 182, -1, -1};   /* narration: repulsiveness, reflective
                                                                           shot, transportability (labels unsure) */
-                if (said[f - 5] >= 0) g2_say(said[f - 5]); }
+                if (said[f - 5] >= 0) { g2_say_hero(p); g2_say(100); g2_say(said[f - 5]); } }   /* "<hero> now has ..." */
             if (cell >= 0) g2_cell[cell] = 0;
             snprintf(banner, sizeof banner, "%s: %s", hero_name_of(p), what[f - 5]);   /* fits the play area */
             banner_until = frame + 150;
@@ -3654,10 +4657,115 @@ static void transport_step(int p)
     if (getenv("G4MODDEBUG")) fprintf(stderr, "transport: player %d through (%d,%d) to (%d,%d)\n", p, wall & 31, wall >> 5, beyond & 31, beyond >> 5);
 }
 
+/* GAUNTLET III transporters (user 2026-12-08, DUNGEON 47: "a ghost is blocking the other end ... Normally, a player can
+   displace an enemy with the teleporter"): a landing cell taken by a MONSTER (any object in the collision grid but a
+   hero) still counts as free when the monster can be pushed onto a free floor cell beside it; push_off() moves it there
+   (position + grid entry + its back-pointer +$12, as the game's own 0x513C) when the hero arrives. */
+static int push_spot(int cell)                         /* the nearest free floor cell a displaced monster can walk to
+                                                           from cell (over floor, crowded or not; user 2026-12-08, map 81:
+                                                           "it should displace the enemy" -- a pack of them round the
+                                                           transporter left no free cell beside it), or -1 */
+{
+    static const int ddx[8] = {1, -1, 0, 0, 1, -1, 1, -1}, ddy[8] = {0, 0, 1, -1, 1, 1, -1, -1};
+    static short q[1024]; static uint8_t seen[1024];
+    int head = 0, tail = 0, k;
+    memset(seen, 0, sizeof seen); q[tail++] = (short)cell; seen[cell] = 1;
+    while (head < tail) {
+        int c0 = q[head++];
+        for (k = 0; k < 8; k++) {
+            int x = (c0 & 31) + ddx[k], y = (c0 >> 5) + ddy[k], n;
+            if (x < 0 || x > 31 || y < 1 || y > 31) continue;
+            n = y * 32 + x;
+            if (seen[n] || rd8(0xFFE246 + (uint32_t)n) != 0x00 || player_on(n)) continue;
+            seen[n] = 1;
+            if (!rd32(0xFFC246 + 4u * (uint32_t)n)) return n;
+            if (tail < 1024) q[tail++] = (short)n;
+        }
+    }
+    return -1;
+}
+static int monster_on(int cell)                         /* the monster in cell's grid entry (not a hero), else 0 */
+{
+    uint32_t e = rd32(0xFFC246 + 4u * (uint32_t)cell), o = e & 0xFFFFFF;
+    if (!e || (e & 0x80000000u) || o < 0xFF0000 || (o >= 0xFF0040 && o < 0xFF0040 + 4 * 0x2C4)) return 0;
+    return (int)o;
+}
+static void push_off(int cell)
+{
+    uint32_t o = (uint32_t)monster_on(cell), slot = 0xFFC246 + 4u * (uint32_t)cell, e = rd32(slot), ns;
+    int to;
+    if (!o || (to = push_spot(cell)) < 0) return;
+    ns = 0xFFC246 + 4u * (uint32_t)to;
+    wr32(slot, 0); wr32(ns, e); wr32(o + 0x12, ns);
+    wr16(o + 2, (uint16_t)((to & 31) * 16)); wr16(o + 4, (uint16_t)((to >> 5) * 16));
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld transporter: monster %06X (type %04X) pushed (%d,%d) -> (%d,%d)\n", cur_frame, o, rd16(o), cell & 31, cell >> 5, to & 31, to >> 5);
+}
 /* 0x6D92 transporter touch (A0 = player). Gauntlet 4 looks for another transporter; with only one
    (Gauntlet II maze 96) Gauntlet II puts the hero on a cell next to the same transporter (0x4FAD4:
    neighbour table 0x5B64A, diagonals too). Taken here: the free neighbour nearest an exit. */
 static void (*orig_transporter)(M68K *);
+static const int nes_ddx[8] = {1, 1, 0, -1, -1, -1, 0, 1}, nes_ddy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+static int nes_side(int cx, int cy, int d)                /* GAUNTLET III: the cell on side d (0 E, then clockwise) of a
+                                                           transporter if a hero can come out there (floor, nobody -- or a
+                                                           monster that can be pushed aside), else -1 */
+{
+    int x = cx + nes_ddx[d], y = cy + nes_ddy[d];
+    if (!(rd8(0xFFE7B6) || (x >= 0 && x <= 31)) || !(rd8(0xFFE7B7) || (y >= 1 && y <= 31))) return -1;
+    x &= 31; y &= 31;
+    {   int t = rd8(0xFFE246 + (uint32_t)(y * 32 + x));       /* anything a hero can stand on (user 2026-12-08, DUNGEON 50: the
+                                                           way on is a diagonal onto a trap tile; "an item in the way: still
+                                                           pick it up; an exit: still exit"): floor, exits 0x04-0x06, traps,
+                                                           items and potions 0x14-0x2B -- not walls 0x09-0x13 nor doors */
+        if (!y || !(t <= 0x06 || (t >= 0x14 && t <= 0x2B))) return -1; }
+    if (rd32(0xFFC246 + 4u * (uint32_t)(y * 32 + x))
+        && (!monster_on(y * 32 + x) || (rd16((uint32_t)monster_on(y * 32 + x)) & 0x8000))) return -1;   /* (generators, type
+                                                           0x8004, stay put: blocked) */   /* a hero (or no monster) there:
+                                                           taken. A monster is pushed aside (push_off), or if it
+                                                           can't be, removed by Gauntlet 4's own landing 0x6FDC */
+    return y * 32 + x;
+}
+static void tp_crowd_aid(void)                             /* test aid G4TPCROWD=x,y,frame: at that frame every free cell
+                                                           round the transporter (x,y) gets a monster from elsewhere */
+{
+    int x = 0, y = 0, f = 0, k, m;
+    if (sscanf(getenv("G4TPCROWD"), "%d,%d,%d", &x, &y, &f) != 3 || cur_frame != f) return;
+    for (k = 0; k < 8; k++) {
+        int cx = x + nes_ddx[k], cy = y + nes_ddy[k], cell = cy * 32 + cx;
+        if (cx < 0 || cx > 31 || cy < 1 || cy > 31 || rd8(0xFFE246 + (uint32_t)cell) != 0 || rd32(0xFFC246 + 4u * (uint32_t)cell)) continue;
+        for (m = 32; m < 1024; m++) {
+            uint32_t o = (uint32_t)monster_on(m), e;
+            if (!o || (abs((m & 31) - x) <= 1 && abs((m >> 5) - y) <= 1)) continue;
+            e = rd32(0xFFC246 + 4u * (uint32_t)m);
+            wr32(0xFFC246 + 4u * (uint32_t)m, 0); wr32(0xFFC246 + 4u * (uint32_t)cell, e); wr32(o + 0x12, 0xFFC246 + 4u * (uint32_t)cell);
+            wr16(o + 2, (uint16_t)(cx * 16)); wr16(o + 4, (uint16_t)(cy * 16));
+            fprintf(stderr, "G4TPCROWD: monster %06X -> (%d,%d)\n", o, cx, cy); break;
+        }
+    }
+}
+static int nes_tp_dir[4] = {-1, -1, -1, -1};             /* GAUNTLET III teleport under way: the way the hero walked in */
+static int nes_tp_src[4];                                  /* ... and the transporter it was entered by */
+/* NES bank 1 $8520 / $B097: the nearest OTHER transporter on screen with a free side, by steps across + steps down, else the
+   same one. Equally near ones: the NES takes one by a value that changes with time ($0D, its colour cycle) -- here the one
+   most in the direction held (hx,hy; user 2026-12-08, WATER 69: "nudge" to the far-right one), then the way walked in. */
+static int nes_tp_pick(int tx, int ty, int wx, int wy, int hx, int hy)
+{
+    int e, k, best = ty * 32 + tx, bestd = 1 << 30, bh = 0, bw = 0;
+    /* "on screen" = the NES screen (bank 1 $8E7F: camera = hero - 0x3D, clamped to 0..0x88 across / 0..0x71 down unless the
+       room wraps; 8 units a cell), not Gauntlet 4's narrower view (user 2026-12-08, WATER 69: the far-right one fell out of it) */
+    int camx = tx * 8 - 0x3D, camy = ty * 8 - 0x3D;
+    if (!rd8(0xFFE7B6)) camx = camx < 0 ? 0 : camx > 0x88 ? 0x88 : camx;
+    if (!rd8(0xFFE7B7)) camy = camy < 0 ? 0 : camy > 0x71 ? 0x71 : camy;
+    for (e = 32; e < 1024; e++) {
+        int ex = e & 31, ey = e >> 5, sx = (ex * 8 - camx) & 255, sy = ((ey * 8 - camy) % 240 + 240) % 240, free_ = 0, d, dh, dw;
+        if (e == ty * 32 + tx || rd8(0xFFE246 + (uint32_t)e) != 0x13) continue;
+        if (sx < 8 || sx >= 0x75 || sy < 0x0A || sy >= 0x6A) continue;   /* not on the NES screen ($8540-$855D) */
+        for (k = 0; k < 8 && !free_; k++) free_ = nes_side(ex, ey, k) >= 0;
+        if (!free_) continue;
+        d = abs(ex - tx) + abs(ey - ty); dh = (ex - tx) * hx + (ey - ty) * hy; dw = (ex - tx) * wx + (ey - ty) * wy;
+        if (bestd == 1 << 30 || d < bestd || (d == bestd && (dh > bh || (dh == bh && dw > bw)))) { best = e; bestd = d; bh = dh; bw = dw; }
+    }
+    return best;
+}
 static void transporter(M68K *c)
 {
     uint32_t pl = c->a[0];
@@ -3675,41 +4783,24 @@ static void transporter(M68K *c)
        side the hero was walking to, else the next free side (offsets 0, +1, -1, +2, -2, +3, -3, +4 in 45-degree steps,
        table $846F). Ties between equally near ones: the one most in the hero's direction. */
     if (mods_quest_nes() && !rd16(pl + 0xB2) && !rd8(pl + 0x16A)) {
-        static const int ddx[8] = {1, 1, 0, -1, -1, -1, 0, 1}, ddy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-        static const int order[8] = {0, 1, -1, 2, -2, 3, -3, 4};
+        /* (user 2026-12-08, DUNGEON 50: "no teleporting animation and delay, which would have given the player time to press
+           in a direction" -- the hero now goes through Gauntlet 4's own teleport (as 0x6E4A..0x6E64: destination $AE/$B0,
+           48-frame countdown $B2, sound, 0x1CC02, 0xF9D0); the side is chosen half-way, in nes_tp_tick) */
         int tx = (int)(c->d[4] & 31), ty = (int)((c->d[5] & 0x3E0) >> 5), p = (int)((pl - 0xFF0040) / 0x2C4);
-        int hx = (int16_t)rd16(pl + 2) + 8, hy = (int16_t)rd16(pl + 4) + 8, dx, dy, dir = 0, k, e, dest, bdot = 0;
-        int camx = (int16_t)rd16(0xFFE740), camy = (int16_t)rd16(0xFFE742);
+        int hx = (int16_t)rd16(pl + 2) + 8, hy = (int16_t)rd16(pl + 4) + 8, dx, dy, dir = 0, k, dest, ok = 0;
         wr16(pl + 0x138, 0x2C);                               /* as 0x6D92 (standing on a transporter) */
         dx = tx * 16 + 8 - hx; dy = ty * 16 + 8 - hy;          /* the way the hero walked into it */
         dx = dx > 4 ? 1 : dx < -4 ? -1 : 0; dy = dy > 4 ? 1 : dy < -4 ? -1 : 0;
-        for (k = 0; k < 8; k++) if (ddx[k] == dx && ddy[k] == dy) dir = k;
-        #define NES_SIDE(cx, cy, d, out) do { int x_ = (cx) + ddx[d], y_ = (cy) + ddy[d]; out = -1; \
-            if ((rd8(0xFFE7B6) || (x_ >= 0 && x_ <= 31)) && (rd8(0xFFE7B7) || (y_ >= 1 && y_ <= 31))) { \
-                x_ &= 31; y_ &= 31; if (y_ && rd8(0xFFE246 + (uint32_t)(y_ * 32 + x_)) == 0x00 && !rd32(0xFFC246 + 4u * (uint32_t)(y_ * 32 + x_))) out = y_ * 32 + x_; } } while (0)
-        dest = ty * 32 + tx;
-        for (e = 32; e < 1024; e++) {                          /* the nearest other one on screen with a free side */
-            int ex = e & 31, ey = e >> 5, sx = ((ex * 16 - camx) & 511), sy = ((ey * 16 - camy) & 511), free_ = 0, d2, dot, o;
-            if (e == ty * 32 + tx || rd8(0xFFE246 + (uint32_t)e) != 0x13) continue;
-            if (sx > 216 - 16 || sy > 224 - 16) continue;      /* not in view */
-            for (k = 0; k < 8 && !free_; k++) { NES_SIDE(ex, ey, k, o); free_ = o >= 0; }
-            if (!free_) continue;
-            d2 = (ex - tx) * (ex - tx) + (ey - ty) * (ey - ty); dot = (ex - tx) * ddx[dir] + (ey - ty) * ddy[dir];
-            if (best < 0 || d2 < bestd || (d2 == bestd && dot > bdot)) { best = e; bestd = d2; bdot = dot; }
-        }
-        if (best >= 0) dest = best;
-        for (k = 0; k < 8; k++) {                              /* out of it on the hero's side, else the next free one */
-            int o;
-            NES_SIDE(dest & 31, dest >> 5, (dir + order[k] + 8) & 7, o);
-            if (o < 0) continue;
-            teleport_to[p] = o + 1;                           /* applied after the next VBlank (as below) */
-            c->d[0] |= 0x8000;                                /* not blocked */
-            { M68K save = *c; c->d[1] = 0x30; JSR(c, 0x01EF06, 0x01F616); save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save; }   /* G4's transporter sound */
-            if (getenv("G4MODDEBUG")) fprintf(stderr, "NES transporter (%d,%d) -> (%d,%d): player %d out at (%d,%d)\n", tx, ty, dest & 31, dest >> 5, p, o & 31, o >> 5);
-            return;
-        }
-        #undef NES_SIDE
-        c->d[0] &= ~0x8000u;                                  /* boxed in: blocked, as Gauntlet 4 */
+        for (k = 0; k < 8; k++) if (nes_ddx[k] == dx && nes_ddy[k] == dy) dir = k;
+        dest = nes_tp_pick(tx, ty, nes_ddx[dir], nes_ddy[dir], 0, 0);
+        for (k = 0; k < 8 && !ok; k++) ok = nes_side(dest & 31, dest >> 5, k) >= 0;
+        if (!ok) { c->d[0] &= ~0x8000u; return; }             /* boxed in: blocked, as Gauntlet 4 */
+        nes_tp_dir[p] = dir; nes_tp_src[p] = ty * 32 + tx;
+        wr16(pl + 0xAE, (uint16_t)(dest & 31)); wr16(pl + 0xB0, (uint16_t)(dest >> 5)); wr16(pl + 0xB2, 0x30);
+        c->d[0] |= 0x8000;                                    /* not blocked */
+        { M68K save = *c; c->d[1] = 0x30; JSR(c, 0x006E5E, 0x01F616); JSR(c, 0x006E64, 0x01CC02); JSR(c, 0x006E6A, 0x00F9D0);
+          save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save; }
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "NES transporter (%d,%d) -> (%d,%d): player %d, walked in going %d\n", tx, ty, dest & 31, dest >> 5, p, dir);
         return;
     }
     for (i = 32; i < 1024; i++) if (rd8(0xFFE246 + (uint32_t)i) == 0x13) { n++; me = i; }
@@ -3755,6 +4846,59 @@ static void transporter(M68K *c)
                                                                      movement code writes the position back */
 }
 
+/* 0x6E98 (per frame while a hero's teleport countdown $B2 runs; at 0x18 it puts the hero beside $AE/$B0 on the side the
+   pad $1F points to (table 0x26C7E; none held = below), clearing any monster there (0x6FDC). GAUNTLET III: half-way the
+   side is chosen the NES way -- the direction held now (diagonals too), else the way the hero walked in, then the next
+   free side (0, +1, -1, +2, ...) -- a monster there is pushed aside, and $1F is set to that side for the original. */
+static void (*orig_tp_tick)(M68K *);
+static void nes_tp_tick(M68K *c)
+{
+    static const int order[8] = {0, 1, -1, 2, -2, 3, -3, 4};
+    static const uint8_t side_pad[8] = {13, 14, 11, 7, 9, 5, 10, 6};   /* G4 side 0 S 1 N 2 W 3 E 4 SW 5 SE 6 NW 7 NE -> pad */
+    uint32_t pl = c->a[0]; int p = (int)((pl - 0xFF0040) / 0x2C4), k, o = -1, dir, padv, hx = 0, hy = 0, g, keep;
+    if (pl < 0xFF0040 || p > 3 || nes_tp_dir[p] < 0 || rd16(pl + 0xB2) != 0x19 || !mods_quest_nes()) {
+        if (pl >= 0xFF0040 && p <= 3 && rd16(pl + 0xB2) <= 0x18) nes_tp_dir[p] = -1;
+        orig_tp_tick(c); return;
+    }
+    padv = ~rd8(pl + 0x1F) & 15;                           /* held now (active low): U1 D2 L4 R8 */
+    if ((padv & 3) == 1) hy = -1; else if ((padv & 3) == 2) hy = 1;
+    if ((padv & 12) == 4) hx = -1; else if ((padv & 12) == 8) hx = 1;
+    dir = nes_tp_dir[p];
+    if (hx || hy) for (k = 0; k < 8; k++) if (nes_ddx[k] == hx && nes_ddy[k] == hy) dir = k;
+    {   int dest = rd16(pl + 0xB0) * 32 + rd16(pl + 0xAE), src = nes_tp_src[p];
+        if (hx || hy) {                                    /* held now: it may pick between equally near ones */
+            int nd = nes_tp_pick(src & 31, src >> 5, nes_ddx[nes_tp_dir[p]], nes_ddy[nes_tp_dir[p]], hx, hy), j, ok = 0;
+            for (j = 0; j < 8 && !ok; j++) ok = nes_side(nd & 31, nd >> 5, j) >= 0;
+            if (ok && nd != dest) {
+                if (getenv("G4MODDEBUG")) fprintf(stderr, "NES transporter: held %d,%d -> (%d,%d) instead of (%d,%d)\n", hx, hy, nd & 31, nd >> 5, dest & 31, dest >> 5);
+                dest = nd; wr16(pl + 0xAE, (uint16_t)(dest & 31)); wr16(pl + 0xB0, (uint16_t)(dest >> 5));
+            }
+        }
+        for (k = 0; k < 8 && o < 0; k++) {
+            int d = (dir + order[k] + 8) & 7;
+            o = nes_side(dest & 31, dest >> 5, d);
+            if (o >= 0) dir = d;
+        }
+        if (o < 0) { orig_tp_tick(c); nes_tp_dir[p] = -1; return; }   /* filled up meanwhile: Gauntlet 4's own choice */
+        push_off(o);
+        for (g = 0; g < 8; g++)                             /* G4's side numbering (0x6FBC/0x6FCC) */
+            if ((int16_t)rd16(0x6FBC + 2 * g) == nes_ddx[dir] && (int16_t)rd16(0x6FCC + 2 * g) == nes_ddy[dir]) break;
+        keep = rd8(pl + 0x1F);
+        wr8(pl + 0x1F, (uint8_t)((keep & 0xF0) | side_pad[g & 7]));
+        {   int t0 = rd8(0xFFE246 + (uint32_t)o);
+            orig_tp_tick(c);                                /* (it places the hero and runs the touch check 0x67BE there: an
+                                                               item is picked up, a trap set off, an exit taken) */
+            if (getenv("G4MODDEBUG")) fprintf(stderr, "NES transporter: landing cell code %02X -> %02X, hero at %d,%d\n", t0, rd8(0xFFE246 + (uint32_t)o),
+                (int16_t)rd16(pl + 2), (int16_t)rd16(pl + 4)); }
+        wr8(pl + 0x1F, (uint8_t)keep);
+        if ((((int16_t)rd16(pl + 4) + 8) >> 4 & 31) * 32 + (((int16_t)rd16(pl + 2) + 8) >> 4 & 31) != o)
+            teleport_to[p] = o + 1;                         /* (only if the original settled elsewhere, e.g. a side off screen;
+                                                               after the next VBlank, as the other jumps) */
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "NES transporter: player %d out at (%d,%d), side %d (held %x)\n", p, o & 31, o >> 5, dir, padv);
+    }
+    nes_tp_dir[p] = -1;
+}
+
 /* 0x6BFE exit touch (A0 = player, D1 = tile code x 4, D4/D5 = cell x / y*32): Gauntlet 4 sends
    exits 05/06 to level 4/8 by setting the level counter to D1 - 0x11. Gauntlet II's "exit to 6"
    (maze 1) is an exit 04 the level file marks; D1 = 0x10 + 6 makes it lead to level 6. */
@@ -3765,7 +4909,7 @@ static void exit_touch(M68K *c)
     if (g2_active && g2_cell[cell] != 29 && c->a[0] >= 0xFF0040 && c->a[0] < 0xFF0040 + 4 * 0x2C4) {
         int p = (int)((c->a[0] - 0xFF0040) / 0x2C4);
         if (in_room) { if (!room_done) room_exit(p); }
-        else if (room_pending < 0 && goal_active() && ((trick_hero == p && trick_timer > 0) || exit_goal_met(p))) {
+        else if (room_pending < 0 && (getenv("G4SECRETNEXT") || (goal_active() && ((trick_hero == p && trick_timer > 0) || exit_goal_met(p))))) {   /* (G4SECRETNEXT: test aid, any exit) */
             room_pending = p;
             snprintf(banner, sizeof banner, "SECRET TRICK! SECRET ROOM NEXT"); banner_until = cur_frame + 150;
             if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld player %d earns a treasure room (goal %d)\n", cur_frame, p, tr_goal);
@@ -3774,6 +4918,8 @@ static void exit_touch(M68K *c)
     if (g2_active && g2_cell[cell] == 29) {               /* a fake exit: nothing happens */
         if (!fake_cool) {
             snprintf(banner, sizeof banner, "FAKE EXIT"); banner_until = cur_frame + 90;
+            {   static uint32_t fooled_rec = 0xFFFFFFFFu;   /* arcade 0x4C46C: "fooled you!" once a maze */
+                if (fooled_rec != g2_cell_rec) { fooled_rec = g2_cell_rec; g2_say(134); } }
             if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld fake exit at (%d,%d)\n", cur_frame, cell & 31, cell >> 5);
         }
         fake_cool = 30;
@@ -3862,11 +5008,12 @@ static void shot_objects_g2(M68K *c)
     if (!level_set_g2 || !g2_active || pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4) { orig_shot_objects(c); return; }
     p = (int)((pl - 0xFF0040) / 0x2C4);
     if (super_shots[p] <= 0) {                           /* food shot? (secret trick 5) */
-        uint32_t food[9]; int nf = 0, sx = (int)(c->d[2] & 0x1FF), sy = (int)(c->d[3] & 0x1FF), cx = sx >> 4, cy = sy >> 4;
+        uint32_t food[9], potion[9]; int nf = 0, np = 0, sx = (int)(c->d[2] & 0x1FF), sy = (int)(c->d[3] & 0x1FF), cx = sx >> 4, cy = sy >> 4;
         for (k = 0; k < 9; k++) {
             int x = (cx + k % 3 - 1) & 31, y = (cy + k / 3 - 1) & 31, code = rd8(0xFFE246 + (uint32_t)(y * 32 + x));
             uint32_t e = rd32(0xFFC246 + 4u * (uint32_t)(y * 32 + x)), o = e & 0xFFFFFF;
             if (e && !(e & 0x80000000u) && rd16(o) == 0x0020 && (code == 0x22 || code == 0x25)) food[nf++] = o;
+            if (e && !(e & 0x80000000u) && rd16(o) == 0x0020 && (code == 0x23 || code == 0x24)) potion[np++] = o;
         }
         if (getenv("G4SHOTLOG")) fprintf(stderr, "f%ld shot at (%d,%d): %d food nearby, poison %06X\n", cur_frame, cx, cy, nf, poison_obj);
         orig_shot_objects(c);
@@ -3876,7 +5023,18 @@ static void shot_objects_g2(M68K *c)
             if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld poison shot: monsters slowed\n", cur_frame);
             return;
         }
-        for (k = 0; k < nf; k++) if (!rd16(food[k])) { tc_food_shot[p]++; g2_say_hero(p); g2_say(113); }   /* "... shot the food" */
+        for (k = 0; k < nf; k++) if (!rd16(food[k])) {
+            tc_food_shot[p]++;
+            if (cur_frame - g2_hint_said > 2 && !g2_rnd(3, 1)) {   /* (arcade 0x4B964: 1 in 3; not with the hint) */
+                if (!g2_rnd(5, 2)) g2_say(36);         /* "someone shot the food" */
+                else { g2_say_hero(p); g2_say(113); }   /* "<hero> shot the food" */
+            }
+        }
+        for (k = 0; k < np; k++) if (!rd16(potion[k]) && cur_frame - g2_hint_said > 2) {   /* arcade 0x4BAB2 */
+            if (!g2_rnd(4, 3)) g2_say(97);             /* "you just shot the potion" */
+            else { g2_say_hero(p); g2_say(118); }       /* "<hero> shot the potion!" */
+            break;
+        }
         return;
     }
     {
@@ -3981,7 +5139,8 @@ int mods_tint_boxes(int *box, int max)
         sy = (((int)rd16(o + 4) - (int)rd16(0xFFE742)) & 0x1FF) + TINT_DY;
         if (sx > 0x180) sx -= 0x200;
         if (sy > 0x180) sy -= 0x200;
-        box[4 * n] = sx - 4; box[4 * n + 1] = sy - 4; box[4 * n + 2] = sx + 28; box[4 * n + 3] = sy + 28; n++;
+        box[5 * n] = sx - 4; box[5 * n + 1] = sy - 4; box[5 * n + 2] = sx + 28; box[5 * n + 3] = sy + 28;
+        box[5 * n + 4] = rd16(o + 0x0A); n++;          /* (+$0A = the attribute word of its sprite) */
     }
     return n;
 }
@@ -4059,6 +5218,8 @@ static int poison_gone(void)                           /* the poison's food obje
 static void pickup_step(M68K *c, int which)
 {
     uint32_t pl = c->a[0];
+    uint16_t pw_before[6] = {0}; int pk;
+    if (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) for (pk = 0; pk < 6; pk++) pw_before[pk] = rd16(pl + 0x96 + 2u * (uint32_t)pk);
     int hp_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? (int)rd16(pl + 0xB8) : 0;
     uint32_t score_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? rd32(pl + 0xC6) : 0;
     int gold_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? rd16(pl + 0x12C) : 0;
@@ -4106,7 +5267,12 @@ static void pickup_step(M68K *c, int which)
         wr16(pl + 0xB8, (uint16_t)(hp < 0 ? 0 : hp));     /* poison: no food, 50 health lost */
         dizzy[p] = 600 + (int)(rd16(0xFFE7E8) % 601);   /* 10-20 seconds (user, Gauntlet II) */
         snprintf(banner, sizeof banner, "POISONED: YOU ARE DIZZY"); banner_until = cur_frame + 150;
-        g2_fx_cut(55, 100, 90);                          /* poisoned (sound test 055): an 8 s loop -> 1.5 s */
+        {   /* the arcade (0x51C9C) cries out by hero class (table 0x578DA, the same as at a death), it plays no
+               effect here: Warrior 162 or 90, Valkyrie 153, Wizard 160, Elf 157 or 158 (sound test 187/135, 181,
+               186, 185/188). Effect 55 belongs to SHOOTING poison (slow_sound_tick). Host rand: sound only. */
+            static const short cry[4][2] = {{162, 90}, {153, 153}, {160, 160}, {157, 158}};
+            if (!g2_sounds_off()) g2_say(cry[rd16(pl + 0xB4) & 3][rand() & 1]);
+        }
         if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld player %d is poisoned\n", cur_frame, p);
         return;
     }
@@ -4115,9 +5281,21 @@ static void pickup_step(M68K *c, int which)
         int p = (int)((pl - 0xFF0040) / 0x2C4);
         if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld player %d picks up %s\n", cur_frame, p, which == 0 ? "a key" : which <= 2 ? "treasure" : which == 3 ? "food" : "a potion");
         switch (which) {
-        case 0: case 4: case 5: tc_keypot[p]++; break;
+        case 0: case 4: tc_keypot[p]++; break;
         case 1: case 2: tc_treasure[p]++; if (in_room) room_treas[p]++; else treasure_taken(p, cur_frame); break;
-        case 3: tc_food[p]++; if (dizzy[p]) { dizzy[p] = 0; if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld player %d: food cures the dizziness\n", cur_frame, p); } break;
+        case 5: {                                        /* a power potion: "<hero> now has <power>" (0x4C8F8; sound test
+                                                           141 + 145..148, 143, 144) -- counters +$96.. magic, shot
+                                                           power, shot speed, fight, armor, speed */
+            static const short power_clip[6] = {104, 105, 106, 107, 102, 103};
+            for (pk = 0; pk < 6; pk++) if (rd16(pl + 0x96 + 2u * (uint32_t)pk) > pw_before[pk]) {
+                g2_say_hero(p); g2_say(100); g2_say(power_clip[pk]); break; }
+            tc_keypot[p]++; break; }
+        case 3: tc_food[p]++; warn_said[p] = 0;      /* (food: the warning may come again, 0x51D2C) */
+            if (food_run[p]) {                           /* 0x51AF2: the same player eats 10 in a row (2+ players):
+                                                           "<hero> has eaten all the food, lately" (sound test 159) */
+                if (++food_run[p] == 10 && players_in() > 1) { g2_say_hero(p); g2_say(126); }
+            } else { memset(food_run, 0, sizeof food_run); food_run[p] = 1; }
+            if (dizzy[p]) { dizzy[p] = 0; if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld player %d: food cures the dizziness\n", cur_frame, p); } break;
         }
     }
 }
@@ -4145,7 +5323,7 @@ static void monster_step(M68K *c, int which)
                                                        sorcerer lobber Death, by routine */
         int b = bit[which], super = 0;
         if (which == 4) for (k = 0; k < n_super; k++) if (super_sorc[k] == mon) super = 1;
-        if (super) b = 5;
+        if (super) b = -1;                              /* (the super sorcerer: never -- 0x4126A, see random_rule) */
         if (b >= 0 && (rnd_rule >> (16 + b)) & 1) {
             uint32_t a0 = c->a[0];                     /* a second step, as if the game called it again */
             c->a[0] = mon;
@@ -4234,13 +5412,15 @@ static void door_touch(M68K *c)              /* 0x671A: a hero runs into a door 
 {
     uint32_t pl = c->a[0]; int cell = (int)(c->d[0] & 0x3FF), what;
     if (!level_set_g2 || !g2_active || g2_cell[cell] != 22 || pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4) { orig_door(c); return; }
-    if (!rd16(pl + 0xCC)) {                                                    /* no key: blocked */
+    {   int free_ = mods_quest_nes() && (shop_levels((int)((pl - 0xFF0040) / 0x2C4))[SB_ULT] & 0x40);   /* SHOP "UNLOCKED CHESTS"
+                                                           (GAUNTLET III Quest, user 2026-12-08): no key needed, none used */
+    if (!free_ && !rd16(pl + 0xCC)) {                                          /* no key: blocked */
         static long said_at = -1000;
         if (cur_frame - said_at > 240) { said_at = cur_frame; g2_say(184); }     /* "this treasure chest is locked"
                                                                                     (sound test 210), at most every 4 s */
         c->d[1] = 0xFFFFFFFFu; return;
     }
-    wr16(pl + 0xCC, (uint16_t)(rd16(pl + 0xCC) - 1));
+    if (!free_) wr16(pl + 0xCC, (uint16_t)(rd16(pl + 0xCC) - 1)); }
     g2_cell[cell] = 0;
     what = g2_aux[cell] ? g2_aux[cell] : chest_contents(cell);   /* GAUNTLET III: the NES chest's own contents */
     g2_aux[cell] = 0;
@@ -4286,7 +5466,7 @@ static void push_wall(M68K *c, int p)
    "SHOOT DRAGON'S HEAD"). Here: on the first frame of play, when the level count ($FFE760) is 12
    or more, the 2x2 block becomes wall cells with the dragon drawn over them; it breathes a fireball
    at the nearest hero within 10 cells about once a second; shots at its head (the top two cells)
-   wear it down -- 20 hits, assumed -- and it leaves treasure where it lay. */
+   wear it down -- DRAGON_HITS (14) hits -- and it leaves treasure where it lay. */
 static int dragon_block(int k)                         /* k = 0..3: base, right, above, above-right */
 {
     int x = dragon.cell & 31, y = dragon.cell >> 5;
@@ -4301,7 +5481,7 @@ static void dragon_place(M68K *c)
     g2_cell[i] = 0;
     if (rd16(0xFFE760) < 12 && !getenv("G4DRAGONALWAYS")) return;   /* Gauntlet II: none before level 12
                                                                        (G4DRAGONALWAYS: test aid) */
-    dragon.cell = i; dragon.hp = 20; dragon.cool = 0; dragon.breath = 0; dragon_awake = 0; dragon.fb = 0;
+    dragon.cell = i; dragon.hp = DRAGON_HITS; dragon.cool = 0; dragon.breath = 0; dragon_awake = 0; dragon.fb = 0;
     dragon_state = 0; dragon_count = 0; dragon_step = 0; dragon_turn = 0; dragon_stun = 0;
     for (k = 0; k < 4; k++) g2_cell[dragon_block(k)] = 25;   /* marked first: set_cell's redraw then draws floor */
     dragon_walls = 1;
@@ -4476,10 +5656,30 @@ static void dragon_hit(M68K *c, int cell, long frame)
     if (dragon.cell < 0 || cell != dragon_block(dragon_head())) return;   /* only where its head is now */
     {   static long last; if (frame == last) return; last = frame; }   /* one hit per frame (a shot is
                                                           checked against the cell more than once) */
+    /* the arcade counts a head hit only while the dragon breathes fire: awake, not turning, on a breath step of its
+       pattern (0x5413A: state & 5 == 0 and step bit 0); other shots at it just stop (0x47DAE), with no sound
+       (user 2026-12-05: "copy the arcade") */
+    if (dragon_state != 2 || dragon_turn > 0 || !(dragon_pats[dragon_pat][(dragon_step >> 3) & 15] & 1)) {
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld dragon: head shot, not breathing -- no hit\n", frame);
+        return;
+    }
     if (getenv("G4MODDEBUG")) fprintf(stderr, "dragon hit in the head: %d left\n", dragon.hp - 1);
-    g2_fx_pitch(58, 85 + rand() % 31);                   /* its head struck: the pitch changes each time (user;
+    g2_fx(58);                                           /* (was a random pitch each hit; user 2026-12-07: a different
+                                                            pitch only for a hit that overlaps one still sounding) */                   /* its head struck: the pitch changes each time (user;
                                                             sound only -- online play is not affected) */
-    if (--dragon.hp > 0) return;
+    if (--dragon.hp > 0) {
+        /* a hit makes it switch to another of its 5 fire patterns at random (arcade 0x5419A, traced 2026-12-05):
+           pattern rnd(5), from its first step on the first step (this pattern, then the next ones) whose head
+           position and breath are the same as now -- so the head does not jump */
+        uint8_t now = dragon_pats[dragon_pat][(dragon_step >> 3) & 15]; int tries;
+        dragon_pat = rd16(0xFFE7E8) % 5; dragon_step = 0;
+        for (tries = 0; tries < 80 && dragon_pats[dragon_pat][(dragon_step >> 3) & 15] != now; tries++) {
+            dragon_step += 8;
+            if (dragon_step > 0x7F) { dragon_step = 0; dragon_pat = (dragon_pat + 1) % 5; }
+        }
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld dragon: pattern %d step %d\n", frame, dragon_pat, dragon_step >> 3);
+        return;
+    }
     for (k = 0; k < 4; k++) { g2_cell[dragon_block(k)] = 0; set_cell(c, dragon_block(k), 0x00); }
     /* it leaves a hidden (power) potion and treasure or cider (user, from the arcade footage) */
     set_cell(c, dragon_block(0), (rd16(0xFFE7E8) & 1) ? 0x1E : 0x25);
@@ -4498,9 +5698,9 @@ static void dragon_hit(M68K *c, int cell, long frame)
 static const uint8_t exit_step[24] = {0, 1, 1, 2, 3, 3, 5, 3, 3, 5, 7, 5, 5, 5, 5, 7, 7, 7, 7, 7, 7, 5, 7, 7};
 static void exits_init(M68K *c)
 {
-    int i, fake = g2_cell[5] == 28;
+    int i, fake = g2_mark[5] == 28;
     exits_done = 1;
-    if (g2_cell[3] != 26) return;
+    if (g2_mark[3] != 26) return;
     for (i = 32; i < 1024 && n_exits < 256; i++)
         if (rd8(0xFFE246 + (uint32_t)i) == 0x04 && g2_cell[i] != 18) exit_pos[n_exits++] = (short)i;
     if (n_exits < 2) return;
@@ -4511,13 +5711,13 @@ static void exits_init(M68K *c)
         else set_cell(c, exit_pos[i], 0x00);
     }
     exit_timer = 300;
-    if (getenv("G4MODDEBUG")) fprintf(stderr, "exits: %d spots, real (%d,%d)%s%s\n", n_exits, exit_pos[exit_real] & 31, exit_pos[exit_real] >> 5, fake ? ", others fake" : "", g2_cell[4] == 27 ? ", moving" : "");
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "exits: %d spots, real (%d,%d)%s%s\n", n_exits, exit_pos[exit_real] & 31, exit_pos[exit_real] >> 5, fake ? ", others fake" : "", g2_mark[4] == 27 ? ", moving" : "");
 }
 static void exits_tick(M68K *c)
 {
     int k, step, next, cell;
     if (fake_cool > 0) fake_cool--;
-    if (exit_real < 0 || g2_cell[4] != 27 || n_exits < 2) return;
+    if (exit_real < 0 || g2_mark[4] != 27 || n_exits < 2) return;
     if (--exit_timer > 0) return;
     exit_timer = 300;
     step = exit_step[n_exits < 24 ? n_exits : 23]; if (!step) step = 1;
@@ -4553,17 +5753,48 @@ static void (*orig_play_tick)(M68K *);
    Gauntlet 4's own thief with a mugger flag: its steal (0xF1CE, reached from the contact check
    0xF01C) runs as usual and the hero's items are put back, and its drop (0xFA68) becomes cider. */
 static int mugger_loot, thief_flags, thief_flags_level = -1;
+static int robber_loot, robber_armed; static long robber_arm_frame;   /* (see robber_hit) */
 static void (*orig_thief_setup)(M68K *), (*orig_thief_contact)(M68K *), (*orig_thief_drop)(M68K *);
+#define THIEF_ROOM_LEVEL 60                             /* (user 2026-12-04) no thief / mugger in treasure or secret
+                                                           rooms before this level (the arcade has none in them at all) */
 static void thief_setup(M68K *c)                       /* 0xF41C */
 {
+    if (in_room && rd16(0xFFE760) < THIEF_ROOM_LEVEL) {  /* the game's own "no thief this level" path (levels 1-7:
+                                                           record cleared, $4C held) by showing it level 1 */
+        uint16_t lv = rd16(0xFFE760);
+        wr16(0xFFE760, 1); orig_thief_setup(c); wr16(0xFFE760, lv);
+        mugger = 0;
+        if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld thief set up: none (room, level %d)\n", cur_frame, lv);
+        return;
+    }
     orig_thief_setup(c);
     if (!level_set_g2 || !g2_active) { mugger = 0; return; }
     if (thief_flags_level != rd16(0xFFE760)) { thief_flags_level = rd16(0xFFE760); thief_flags = 0; }
     if (!(thief_flags & 0x20) && rd16(0xFFE7E8) % 32 < 16) mugger = 1;
     else mugger = (thief_flags & 0x10) != 0;
     if (getenv("G4MUGGER")) mugger = atoi(getenv("G4MUGGER"));   /* test aid: 1 always a mugger, 0 never */
-    mugger_loot = 0;
+    mugger_loot = 0; robber_loot = 0; robber_armed = 0;
     if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld thief set up: %s\n", cur_frame, mugger ? "a MUGGER" : "a thief");
+}
+/* A robber with loot hits back (Gauntlet II 0x4F742, from its move 0x4EE0A, traced 2026-12-04): once the thief
+   or mugger has stolen ($904BA0 bit 1), running into a hero first arms it ($904BB8, $904BBC = 0, +1 a frame) and the
+   next contact more than 15 frames later hits: damage by hero (table 0x5B63A: Warrior 6, Valkyrie 5, Wizard 10,
+   Elf 8; with the armour power 4, 4, 7, 5), then 1 in 8 a laugh (speech 102-104 = clips 41-43, table 0x5B6EE),
+   otherwise effect 30; disarmed. */
+static void robber_hit(uint32_t hero)
+{
+    extern int16_t g4_hero_class_tab[4];
+    static const short dmg[2][4] = {{6, 5, 10, 8}, {4, 4, 7, 5}};
+    int slot = (int)((hero - 0xFF0040) / 0x2C4), k, hp = (int)rd16(hero + 0xB8);
+    if (getenv("G4THIEFLOG")) fprintf(stderr, "f%ld the robber bumps into hero %d (%s)\n", cur_frame, slot, robber_armed ? "armed" : "arming");
+    if (!robber_armed) { robber_armed = 1; robber_arm_frame = cur_frame; return; }
+    if (cur_frame - robber_arm_frame <= 15) return;
+    robber_armed = 0;
+    k = g4_hero_class_tab[slot] >= 0 ? g4_hero_class_tab[slot] & 3 : slot;
+    hp -= dmg[rd16(hero + 0x9E) != 0][k];                  /* (+$9E: the armour power) */
+    wr16(hero + 0xB8, (uint16_t)(hp > 0 ? hp : 0));
+    if (getenv("G4ROBBERHIT") || !g2_rnd(8, 40 + (unsigned)slot)) g2_say(41 + (int)g2_rnd(3, 44)); else g2_fx(30);
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld the robber hits hero %d (health %d)\n", cur_frame, slot, hp);
 }
 static void thief_contact(M68K *c)                     /* 0xF01C: the thief meets the object in d1 */
 {
@@ -4572,7 +5803,21 @@ static void thief_contact(M68K *c)                     /* 0xF01C: the thief meet
     static const uint8_t items[9] = {0x96, 0x98, 0x9A, 0x9C, 0x9E, 0xA0, 0xCA, 0xCC, 0xCE};   /* what 0xF1CE takes
                                                      from: power potions +$96.. (by table 0xFBCE), +$CA, keys, potions */
     uint16_t keep[9]; int k;
-    if (!steals || !level_set_g2) { orig_thief_contact(c); return; }
+    if (getenv("G4THIEFLOG")) fprintf(stderr, "f%ld thief contact d1=%08X +4A=%02X loot %d\n", cur_frame, c->d[1], rd8(t + 0x4A), robber_loot);
+    if (steals && level_set_g2 && !level_set_g3 && g2_active && (robber_loot || mugger_loot)) {
+        /* (fixed 2026-12-05) Gauntlet 4's thief steals at every touch, also while it runs off with its loot; the arcade's
+           robber steals once, then hits a hero in its way (robber_hit). The mugger, after its 100 health: nothing. */
+        if (robber_loot && (int)rd16(hero + 0xB8) > 0) robber_hit(hero);
+        wr8(t + 0x4A, 0xFF); wr8(t + 0x4D, 0xFF);       /* runs off again, as 0xF250/0xF254 set after a theft */
+        return;
+    }
+    if (!steals || !level_set_g2) {
+        orig_thief_contact(c);
+        if (level_set_g2 && !level_set_g3 && g2_active && robber_loot && (int32_t)c->d[1] < 0
+            && hero >= 0xFF0040 && hero < 0xFF0040 + 4 * 0x2C4 && (int)rd16(hero + 0xB8) > 0) robber_hit(hero);
+        return;
+    }
+    robber_loot = 1;
     for (k = 0; k < 9; k++) keep[k] = rd16(hero + items[k]);
     orig_thief_contact(c);
     if (mugger) {
@@ -4739,7 +5984,22 @@ static void g4_thief_tick(M68K *c)
     if (getenv("G4THIEFLOG") && cur_frame % 120 == 0)
         fprintf(stderr, "f%ld level %d thief type %04X held %02X countdown %d at %d,%d entry %d,%d\n", cur_frame, rd16(0xFFE760), rd16(t),
                 rd8(t + 0x4C), (int16_t)rd16(t + 0x48), rd16(t + 2) >> 4, rd16(t + 4) >> 4, (int16_t)rd16(t + 0x3A), (int16_t)rd16(t + 0x3C));
-    if (in_room || rd16(0xFFE760) < 8) { thief_gone = 0; return; }
+    if (getenv("G4THIEFLOG") && cur_frame % 120 == 0) {   /* what is on the entry spot (0x5156's tests) */
+        int ex = rd16(t + 0x3A), ey = rd16(t + 0x3C), ec = (((ey + 8) >> 4) & 31) * 32 + (((ex + 7) >> 4) & 31);
+        fprintf(stderr, "   entry cell (%d,%d): map %02X object %08X\n", ec & 31, ec >> 5, rd8(0xFFE246 + (uint32_t)ec), rd32(0xFFC246 + 4u * (uint32_t)ec));
+    }
+    {   static int bumps;                                  /* test aid G4ROBBERHIT=1: once the robber has loot, player 1
+                                                           bumps into it every 10 frames, 6 times (the laugh is certain) */
+        if (getenv("G4ROBBERHIT") && robber_loot && bumps < 6 && cur_frame % 10 == 0) { bumps++; robber_hit(0xFF0040); } }
+    {   static int chased;                                 /* test aid G4ROBBERCHASE=1: once the robber has loot, player 1
+                                                              is put on its way out (the entry spot, +$3A/+$3C) once: the
+                                                              game's own contact decides */
+        if (getenv("G4ROBBERCHASE") && robber_loot && !chased && rd16(0xFFA362) && !rd16(0xFFE7EA)) {
+            int ex = (int16_t)rd16(0xFFA362 + 0x3A), ey = (int16_t)rd16(0xFFA362 + 0x3C);
+            chased = 1; move_hero(0xFF0040, (((ey + 8) >> 4) & 31) * 32 + (((ex + 7) >> 4) & 31));
+            if (getenv("G4THIEFLOG")) fprintf(stderr, "f%ld robber chase: hero put on the way out %d,%d\n", cur_frame, ex, ey);
+        } }
+    if ((in_room && rd16(0xFFE760) < THIEF_ROOM_LEVEL) || rd16(0xFFE760) < 8) { thief_gone = 0; return; }
     if (rd16(t) || !rd8(t + 0x4C)) { thief_gone = 0; return; }   /* about, or counting down */
     if (++thief_gone < 3600) return;                    /* 90 s from one gone to the next one in (user, 2026-11-22:
                                                           the arcade's 60, longer to give players time to breathe):
@@ -4984,9 +6244,17 @@ static void name_back(M68K *c)                        /* 0x1217A, a0 = record: B
 {
     int k, left = 0;
     orig_name_back(c);
+    if (c->a[0] >= 0xFF0040 && c->a[0] < 0xFF0040 + 4 * 0x2C4 && !rd16(c->a[0] + 0xD0)) sv_done[(c->a[0] - 0xFF0040) / 0x2C4] = 0;
     if (!mods_enabled || !quest_menu_armed || rd16(0xFFE838) != 1 || rd16(c->a[0] + 0xD0)) return;
     for (k = 0; k < 4; k++) left |= rd16(0xFF0040 + 0x2C4u * (uint32_t)k + 0xD0);
     if (!left) longjmp(quest_menu_jb, 1);
+}
+static void (*orig_name_back_r)(M68K *);
+static void name_back_r(M68K *c)                       /* 0x17E70, a0 = record: B on the name (Record) -- a player who
+                                                           drops out gets the save list again on rejoining */
+{
+    orig_name_back_r(c);
+    if (c->a[0] >= 0xFF0040 && c->a[0] < 0xFF0040 + 4 * 0x2C4 && !rd16(c->a[0] + 0xD0)) sv_done[(c->a[0] - 0xFF0040) / 0x2C4] = 0;
 }
 
 /* Quest CAMP screen (the pause: 0x102B2; user 2026-11-29: a way back to the menu, not by holding Start). Each player
@@ -4995,7 +6263,8 @@ static void name_back(M68K *c)                        /* 0x1217A, a0 = record: B
    the band). Buttons (0x10482): up 0x10802, down 0x108FC, left 0x10A16, right 0x10B36, A/C 0x1057C, B 0x1049E;
    Start (0x1072E) opens / closes the band; the camp ends when no band is open. Camp frame: -4(a5,d7) band open,
    -8(a5,d7) a page's own select mode (d7 = 3 - slot). Page 5 "Options" is added after Password (Quest only):
-   MUSIC / EFFECTS / VOICE (A/C louder, B softer; this computer's settings, numbers drawn by g4host.cpp) and EXIT TO
+   MUSIC / EFFECTS / VOICE (A/C louder, B softer; this computer's settings, numbers drawn by g4host.cpp), SONGS (the
+   music set, right column: A next, B back; its name drawn by g4host.cpp) and EXIT TO
    MENU (asks ARE YOU SURE? A:YES first; B, up or down = no), which closes every band and, when the camp ends, does what the pause loop's own quit (A+B+C held + Start,
    0x1FC42) does: $FFE79B set, $FFE874 cleared -> SELECT PLAY. */
 #define CAMP_OPT 5
@@ -5016,7 +6285,8 @@ static void camp_opt_cursor(M68K *c, int slot)
     uint32_t pl = c->a[0]; int i, row0 = 5 * slot + 5;
     M68K save = *c;
     if (!arrow) { arrow = put_string(">"); blank = put_string(" "); }
-    for (i = 0; i < 4; i++) camp_print(c, 2, row0 + 1 + i, rd16(pl + 0xD6), i == camp_opt_cur[slot] ? arrow : blank);
+    for (i = 0; i < 5; i++)                           /* (items 0-2 and 4 on the left, 3 = SONGS on the right) */
+        camp_print(c, i == 3 ? 15 : 2, row0 + 1 + (i == 3 ? 0 : i == 4 ? 3 : i), rd16(pl + 0xD6), i == camp_opt_cur[slot] ? arrow : blank);
     {   static uint32_t sure, exitl;                  /* the EXIT line: ARE YOU SURE? while asking */
         if (!sure) { sure = put_string("ARE YOU SURE? A:YES"); exitl = put_string("EXIT TO MENU       "); }
         camp_print(c, 3, row0 + 4, camp_sure[slot] ? (int)rd16(pl + 0xD6) : 2, camp_sure[slot] ? sure : exitl);
@@ -5025,14 +6295,14 @@ static void camp_opt_cursor(M68K *c, int slot)
 }
 static void camp_opt_page(M68K *c)                    /* the whole page, as 0x10DE6 draws Status2 */
 {
-    static uint32_t title, lab[4], hint[2];
+    static uint32_t title, lab[4], hint[2], songs;
     static const char *labs[4] = {"MUSIC", "EFFECTS", "VOICE", "EXIT TO MENU"};
     uint32_t pl = c->a[0]; int slot = camp_slot(c), row0 = 5 * slot + 5, i;
     M68K save = *c;
     if (!title) {
         title = put_string("Options  ");
         for (i = 0; i < 4; i++) lab[i] = put_string(labs[i]);
-        hint[0] = put_string("A: LOUDER"); hint[1] = put_string("B: SOFTER");
+        hint[0] = put_string("A:+  B:-"); songs = put_string("SONGS");
     }
     c->d[0] = 0; c->d[2] = 1; c->d[4] = 25; c->d[3] = (uint32_t)row0; c->d[5] = (uint32_t)row0 + 4;
     JSR(c, 0x01EF06, 0x01CE64);                       /* clear the band */
@@ -5040,8 +6310,8 @@ static void camp_opt_page(M68K *c)                    /* the whole page, as 0x10
     camp_print(c, 16, row0, 2, title);
     camp_sure[slot] = 0;
     for (i = 0; i < 4; i++) camp_print(c, 3, row0 + 1 + i, 2, lab[i]);
-    camp_print(c, 16, row0 + 1, 2, hint[0]);
-    camp_print(c, 16, row0 + 2, 2, hint[1]);
+    camp_print(c, 16, row0 + 1, 2, songs);               /* (the set's name under it: g4host.cpp camp_opt_draw) */
+    camp_print(c, 16, row0 + 3, 2, hint[0]);
     save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save;
     camp_opt_cursor(c, slot);
     camp_opt_shown[slot] = 1;
@@ -5085,19 +6355,20 @@ static void camp_up(M68K *c)
 {
     int s = camp_slot(c);
     if (!on_opt(c)) { orig_camp_up(c); return; }
-    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 3) & 3; camp_opt_cursor(c, s); camp_sound(c);
+    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 4) % 5; camp_opt_cursor(c, s); camp_sound(c);
 }
 static void camp_down(M68K *c)
 {
     int s = camp_slot(c);
     if (!on_opt(c)) { orig_camp_down(c); return; }
-    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 1) & 3; camp_opt_cursor(c, s); camp_sound(c);
+    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 1) % 5; camp_opt_cursor(c, s); camp_sound(c);
 }
 static void camp_ac(M68K *c)
 {
     int s = camp_slot(c), k;
     if (!on_opt(c)) { orig_camp_ac(c); return; }
     if (camp_opt_cur[s] < 3) { host_volume_step(camp_opt_cur[s], +1); camp_sound(c); return; }
+    if (camp_opt_cur[s] == 3) { host_music_set_step(+1); camp_sound(c); return; }
     if (!camp_sure[s]) { camp_sure[s] = 1; camp_opt_cursor(c, s); camp_sound(c); return; }   /* first press: ask */
     camp_sure[s] = 0;
     for (k = 0; k < 8; k++) wr8(c->a[5] - 8 + (uint32_t)k, 0);   /* every band closes: the camp ends */
@@ -5109,6 +6380,7 @@ static void camp_b(M68K *c)
     int s = camp_slot(c);
     if (!on_opt(c)) { orig_camp_b(c); return; }
     if (camp_opt_cur[s] < 3) { host_volume_step(camp_opt_cur[s], -1); camp_sound(c); }
+    else if (camp_opt_cur[s] == 3) { host_music_set_step(-1); camp_sound(c); }
     else if (camp_sure[s]) { camp_sure[s] = 0; camp_opt_cursor(c, s); camp_sound(c); }   /* no */
 }
 static void hero_up(M68K *c)   { if (class_select_mode()) hero_step(c, -1); else orig_hero_up(c); }
@@ -5157,7 +6429,7 @@ static void nes_song_start(M68K *c)
     wr32(0xFFF028, nesm_hdr[k]);
     JSR(c, 0x0FF370, 0x0FEA3A);
     for (e = 0; e < 10; e++) { uint32_t a1 = rd32(0x0FEB94 + 8u * (uint32_t)e); wr32(a1 + 4, nesm_ch[k][e]); wr32(a1 + 0x42, nesm_ch[k][e]); }
-    if (getenv("G4MUSICLOG")) fprintf(stderr, "f%ld music: NES tune %d (sound %d)\n", cur_frame, k, nesm_id[k]);
+    if (music_log()) fprintf(music_log(), "f%ld music: NES tune %d (sound %d)\n", cur_frame, k, nesm_id[k]);
 }
 /* Battle Mode's round music (0x2094: always 0x0F, The SPARK) -> a shuffle of The SPARK and the NES tunes, a new
    one each round, every tune once before any again (not the same twice in a row). The order comes from the game's
@@ -5184,50 +6456,112 @@ static void music_fm(M68K *c, unsigned track)          /* ask the game's own sou
     uint32_t d1 = c->d[1];
     c->d[1] = (d1 & ~0xFFFFu) | track; orig_music(c); c->d[1] = d1;
 }
+/* Music volume 0 = no music (user 2026-12-07: "turning up the music volume, the normal GIV music wasn't playing at all"
+   -- the launcher passed --nomusic for 0, so raising the volume in the pause menu brought nothing back). Now the music
+   is off while the volume is 0 (or --nomusic, a test option), and the last tune asked for is kept (mus_want): turning
+   the volume up starts it, turning it down to 0 stops the game's own (FM) music; play_tick watches for the change.
+   Online never (the game's state must not depend on it): everyone hears the game's own music there, as before. */
+static int music_off(void) { return !mods_online && (mods_no_music || audio_vol_music == 0); }
+static int mus_want_t = -1, mus_want_room = -1;          /* the last tune asked for (track, from) or room kind, -1 none */
+static uint32_t mus_want_from;
+static int mus_want_t_get(void) { return mus_want_room >= 0 ? 0x100 : mus_want_t; }   /* (a room's tune always loops) */
+static int mus_replaying;                                /* (a replay: no new Battle shuffle) */
+static void music_room_play(M68K *c, int kind);
+static void music_core(M68K *c, unsigned t, uint32_t from);
 static void music_req(M68K *c)
 {
     unsigned t = c->d[1] & 0xFFFF; uint32_t from = rd32(c->a[7]);
     if (extract_music_active) return;                  /* --extract-music: the extractor alone asks */
-    if (getenv("G4MUSICLOG")) fprintf(stderr, "f%ld music request %02X (from %06X, mode %d, level %d, allowed %d/%d)\n", cur_frame, t, from, rd16(0xFFE838), rd16(0xFFE760), rd8(0xFFE82A), rd8(0xFFE820));
-    if (mods_no_music && !mods_online) return;          /* (online the game's state must not depend on it) */
-    if (!rd8(0xFFE82A) || rd8(0xFFE820)) { orig_music(c); return; }   /* music off: the game's own checks */
-    if (t == 0x14) { music_mp3_stop(); orig_music(c); return; }       /* stop */
-    if (nesm_count && t == 0x0F && from == 0x00209E && rd16(0xFFE838) == 2) {   /* Battle Mode's round: the shuffle */
+    if (music_log()) fprintf(music_log(), "f%ld music request %02X (from %06X, mode %d, level %d, allowed %d/%d)\n", cur_frame, t, from, rd16(0xFFE838), rd16(0xFFE760), rd8(0xFFE82A), rd8(0xFFE820));
+    music_core(c, t, from);
+}
+static void music_core(M68K *c, unsigned t, uint32_t from)
+{
+    uint32_t keep_d1 = c->d[1];
+    c->d[1] = (keep_d1 & ~0xFFFFu) | t;
+    if (nesm_count && t == 0x0F && from == 0x00209E && rd16(0xFFE838) == 2 && !mus_replaying) {   /* Battle Mode's round: the shuffle
         t = battle_tune(); c->d[1] = (c->d[1] & ~0xFFFFu) | t;
         if (getenv("G4BATTLEKO")) bat_ko_at = cur_frame + 400;   /* test aid: player 2 health 0, 400 frames into each round */
         if (getenv("G4BATTLETUNE")) { t = (unsigned)strtol(getenv("G4BATTLETUNE"), NULL, 16); c->d[1] = (c->d[1] & ~0xFFFFu) | t; }   /* test aid */
-        if (getenv("G4MUSICLOG")) fprintf(stderr, "f%ld music: Battle round %d -> track %02X\n", cur_frame, rd16(0xFFE760), t);
+        if (music_log()) fprintf(music_log(), "f%ld music: Battle round %d -> track %02X\n", cur_frame, rd16(0xFFE760), t);
+    }
+    if ((g3_alt_music || getenv("G4G3ALTMUSIC")) && mods_quest_nes() && from == 0x001AA6 && t >= 6 && t <= 0x0A && !mus_replaying) {   /* GIII Music: NES --
+                                                           a Labyrinth's tune (0x1AA6: 6 + area) -> NES tune 0x20 + area when
+                                                           there is one (nes_music.bin, or this computer's MP3 g4_2X offline) */
+        unsigned a = t - 6;
+        if ((int)a < nesm_count || (!mods_online && music_slot((int)(NES_TRACK0 + a)))) {
+            t = NES_TRACK0 + a; c->d[1] = (c->d[1] & ~0xFFFFu) | t;
+            if (music_log()) fprintf(music_log(), "f%ld music: GIII Music NES -> track %02X\n", cur_frame, t);
+        }
     }
     if ((level_set_g2 || level_mix) && rd16(0xFFE838) == 0 && (from == 0x0028F4 || from == 0x002C04)) {   /* Gauntlet II, Deeper Dungeons,
                                                            FULL RANDOMIZER: the level tune (level 1, or a new start) -- the rooms
                                                            change from it and back (g2_music_level) */
         g2_fm_tune = t; g2_music_room = room_kind;
     }
+    if (t == 0x13 || t == 0x14) mus_want_t = -1;          /* stop: nothing to bring back */
+    else { mus_want_t = (int)t; mus_want_from = from; }
+    mus_want_room = -1;
+    if (music_off()) { c->d[1] = keep_d1; return; }    /* volume 0: kept for later */
+    if (!rd8(0xFFE82A) || rd8(0xFFE820)) { orig_music(c); c->d[1] = keep_d1; return; }   /* music off: the game's own checks */
+    if (t == 0x14) { music_mp3_stop(); orig_music(c); c->d[1] = keep_d1; return; }       /* stop */
     if (level_set_g2 && !level_set_g3 && from == 0x0028F4) {          /* Gauntlet II: the level music */
         int id = room_kind == 2 ? MUS_G2_TREASURE : room_kind == 1 ? MUS_G2_SECRET : MUS_G2_LEVEL;
         g2_music_room = room_kind; g2_fm_tune = t;
-        if (music_mp3(id)) { music_fm(c, 0x14); return; }
+        if (music_mp3(id)) { music_fm(c, 0x14); c->d[1] = keep_d1; return; }
     }
-    if (t < 0x100 && music_mp3((int)t)) { music_fm(c, 0x14); return; }   /* Gauntlet 4 track t as MP3 */
+    if (t < 0x100 && music_mp3((int)t)) { music_fm(c, 0x14); c->d[1] = keep_d1; return; }   /* Gauntlet 4 track t as MP3 */
     if (mus_cur >= 0) music_mp3_stop();
     orig_music(c);
+    c->d[1] = keep_d1;
+}
+static void music_volume_watch(M68K *c)                  /* from play_tick: the volume went to 0 or up from 0 */
+{
+    static int was = -1; int off;
+    {   const char *e = getenv("G4MUSVOLAT");               /* test aid: G4MUSVOLAT=frame,volume[,frame,volume...] */
+        while (e && *e) { long f = atol(e); const char *q = strchr(e, ','); if (!q) break;
+            if (f == cur_frame) audio_vol_music = atoi(q + 1);
+            e = strchr(q + 1, ','); if (e) e++; } }
+    off = music_off();
+    if (mus_set_changed) {                               /* a new music set: the tune asked for last, from it */
+        mus_set_changed = 0;
+        if (was >= 0 && !off && !mods_online && rd8(0xFFE82A) && !rd8(0xFFE820)) {
+            if (music_log()) fprintf(music_log(), "f%ld music: new set -> %s %X\n", cur_frame, mus_want_room >= 0 ? "room" : "track", mus_want_room >= 0 ? mus_want_room : mus_want_t);
+            if (mus_want_room >= 0) music_room_play(c, mus_want_room);
+            else if (mus_want_t >= 0) { mus_replaying = 1; music_core(c, (unsigned)mus_want_t, mus_want_from); mus_replaying = 0; }
+        }
+    }
+    if (was >= 0 && off != was && !mods_online) {
+        if (off) { if (mus_cur < 0) music_fm(c, 0x14); }   /* the game's own music stops (a recording just goes quiet) */
+        else if (!(mus_cur >= 0 && audio_music_playing()) && rd8(0xFFE82A) && !rd8(0xFFE820)) {
+            if (music_log()) fprintf(music_log(), "f%ld music: volume up -> %s %X\n", cur_frame, mus_want_room >= 0 ? "room" : "track", mus_want_room >= 0 ? mus_want_room : mus_want_t);
+            if (mus_want_room >= 0) music_room_play(c, mus_want_room);
+            else if (mus_want_t >= 0) { mus_replaying = 1; music_core(c, (unsigned)mus_want_t, mus_want_from); mus_replaying = 0; }
+        }
+    }
+    was = off;
 }
 /* Gauntlet II levels: entering or leaving a treasure / secret room changes the music (only then).
    Called at each level start from g2_order_maze's caller with the new room kind. */
 static void g2_music_level(M68K *c, int kind)
 {
-    int id, was = g2_music_room;
-    if ((mods_no_music && !mods_online) || was < 0 || kind == was) return;  /* no level music started yet, or no change */
+    int was = g2_music_room;
+    if (was < 0 || kind == was) return;                  /* no level music started yet, or no change */
     g2_music_room = kind;
-    if (!rd8(0xFFE82A) || rd8(0xFFE820)) return;
-    id = kind == 2 ? MUS_G2_TREASURE : kind == 1 ? MUS_G2_SECRET : MUS_G2_LEVEL;
+    mus_want_room = kind;                                /* (kept for a volume change) */
+    if (music_off() || !rd8(0xFFE82A) || rd8(0xFFE820)) return;
+    music_room_play(c, kind);
+}
+static void music_room_play(M68K *c, int kind)
+{
+    int id = kind == 2 ? MUS_G2_TREASURE : kind == 1 ? MUS_G2_SECRET : MUS_G2_LEVEL;
     if (music_mp3(id)) { music_fm(c, 0x14); return; }
     {   /* no file for this one: Gauntlet 4's music -- a treasure / secret room gets its "Treasure Room" for the number of
            players (tracks 1-4, as its own 0x2952), out again the level tune chosen at level 1; played as the game's own
            requests are (music_req: the recording / MP3 if there is one, else the FM driver) */
         int n = (int16_t)rd16(0xFF0B60) + 1;
         unsigned t = kind ? (unsigned)(n < 1 ? 1 : n > 4 ? 4 : n) : g2_fm_tune;
-        if (getenv("G4MUSICLOG")) fprintf(stderr, "f%ld music: room kind %d -> track %02X\n", cur_frame, kind, t);
+        if (music_log()) fprintf(music_log(), "f%ld music: room kind %d -> track %02X\n", cur_frame, kind, t);
         if (music_mp3((int)t)) { music_fm(c, 0x14); return; }
         if (mus_cur >= 0) music_mp3_stop();
         music_fm(c, t);
@@ -5240,7 +6574,22 @@ static void g2_music_level(M68K *c, int kind)
    (Gauntlet II phrase 24; said again after health is back above 600). Gauntlet II level set only;
    every other sound is Gauntlet 4's; 0x1F-0x22 hero death -> the Gauntlet II death cry.
    Test aid G4VOICELOG logs the requests. */
-/* (lowhp_said, die_said: defined above) */
+/* (warn_said: defined above) */
+static void (*orig_hint_box)(M68K *);
+static void hint_box(M68K *c)                           /* 0x1D200 (record at 4(sp)): Gauntlet 4's first-time hint boxes =
+                                                           Gauntlet II's (texts 0x5A200); its speech table 0x5A280 says
+                                                           these (Gauntlet II level set) */
+{
+    static const uint32_t rec[][3] = {                   /* English, Japanese record -> clip */
+        {0x2866A, 0x2869E, 120}, {0x2867A, 0x286AA, 140}, {0x2865E, 0x28692, 124}, {0x28686, 0x286B6, 155},
+        {0x272D0, 0x274FC, 156}, {0x0FBD4, 0x0FBEC, 154}};
+    uint32_t r = rd32(c->a[7] + 4); unsigned k;
+    if (level_set_g2 && !level_set_g3 && g2_active) g2_fx(28);   /* the arcade's message chime (0x4C6EE, end of the
+                                                                    message routine 0x4C440) */
+    if (level_set_g2 && g2_active)
+        for (k = 0; k < sizeof rec / sizeof rec[0]; k++) if (r == rec[k][0] || r == rec[k][1]) { g2_say((int)rec[k][2]); g2_hint_said = cur_frame; break; }
+    orig_hint_box(c);
+}
 static void (*orig_sound_req)(M68K *);
 static void sound_req(M68K *c)
 {
@@ -5254,10 +6603,32 @@ static void sound_req(M68K *c)
        (it changes what the game's sound code is asked), so there they are always replaced,
        silent for a player without the file. The gameplay below (magic) runs either way. */
     int swap = g2_voice != NULL || mods_online;
+    /* Gauntlet II's own effects for Gauntlet 4's per-player / per-hero sounds (traced 2026-12-05 in the arcade
+       program; same online rule as the voice, with g2_sfx.bin): exit 0x04-0x07 -> 14-17 by player (0x52EAE, table
+       0x5B788), low-health beep 0x11-0x14 -> the heartbeat 24-27 by player (0x46BF2, 0x57942), coin 0x23-0x26 ->
+       9-12 by hero (0x48ABC, 0x57952), death 0x1F-0x22 -> the cry + 20-23 by hero (0x46B2A, 0x57932), join ->
+       34-37 by player with the name (0x42CBA, 0x57002). Not in GAUNTLET III. */
+    int fxs = (g2_fxdata != NULL || mods_online) && !level_set_g3;
+    if (d >= 0x04 && d <= 0x07 && fxs) { g2_fx(14 + d - 0x04); return; }
+    if (d >= 0x11 && d <= 0x14 && fxs) { g2_fx(24 + d - 0x11); return; }
+    if (d >= 0x23 && d <= 0x26 && fxs) { g2_fx(9 + d - 0x23); return; }
+    if (d >= 0x35 && d <= 0x38 && fxs) {              /* a hero shoots (0x35 + class, 0x4D02): the arcade's shot (0x53666,
+                                                          table 0x5BAD0: Warrior 69, Valkyrie 71, Wizard 70, Elf 72) or
+                                                          Gauntlet 4's, at random (user 2026-12-05). The pick comes from
+                                                          game state, so every computer online asks the same. */
+        static const short shot[4] = {69, 71, 70, 72};
+        uint32_t h = ((uint32_t)rd16(0xFFE7E4) << 16 | rd16(0xFFE7E8)) * 2654435761u ^ (uint32_t)d * 40503u;
+        if ((h >> 13) & 1) { g2_fx(shot[d - 0x35]); return; }
+    }
     if (d <= 3 && swap) {                              /* a player joins: the Gauntlet II voice instead */
         if (r >= 4u * 0x2C4u || r % 0x2C4u) r = c->a[5] - 0xFF0040u;
         slot = (r < 4u * 0x2C4u && r % 0x2C4u == 0) ? (int)(r / 0x2C4u) : d;
-        audio_voice_stop(); g2_say_hero(slot);
+        audio_voice_stop();
+        {   int q, others = 0;                         /* arcade 0x48766: "welcome!" for the first player in */
+            for (q = 0; q < 4; q++) if (q != slot && rd16(0xFF0040 + 0x2C4u * (uint32_t)q + 0xD0)) others = 1;
+            if (!others) g2_say(22); }
+        g2_say_hero(slot);
+        if (fxs) g2_fx(34 + slot);
         return;
     }
     if (d == 0x1D && n_super && magic_frame < 0) {    /* note the living super sorcerers */
@@ -5298,17 +6669,30 @@ static void sound_req(M68K *c)
             acid[i].stun = 300; i++;
         }
     }
-    if (d >= 0x1F && d <= 0x22 && swap) {             /* a hero dies: the Gauntlet II cry instead (user's sound
-                                                          test 185-188: Valkyrie 157, Wizard 160, Warrior 162, Elf 158) */
+    if (d >= 0x1F && d <= 0x22 && (swap || fxs)) {    /* a hero dies: the Gauntlet II cry instead (user's sound
+                                                          test 185-188: Valkyrie 157, Wizard 160, Warrior 162, Elf 158),
+                                                          and its death effect */
         static const short cry[4] = {162, 157, 160, 158};
-        g2_say(cry[d - 0x1F]);
+        if (swap) g2_say(cry[d - 0x1F]);
+        if (fxs) g2_fx(20 + d - 0x1F);
         return;
     }
-    orig_sound_req(c);
-    if (d >= 0x11 && d <= 0x14 && !lowhp_said[d - 0x11]) {
-        slot = d - 0x11; lowhp_said[slot] = 1;
-        g2_say_hero(slot); g2_say(24);                 /* after whatever is being said */
+    if (fxs) {                                         /* the arcade's item and hit effects (traced 2026-12-05: pickups
+                                                           0x511AC by object type, hits 0x49870, magic 0x470A8) */
+        int e = d == 0x08 ? 18                          /* door opens (door 0x0D/0x0E; doors 0x47FFA) */
+              : d >= 0x09 && d <= 0x0C ? 19             /* key (type 0x35) */
+              : d >= 0x0D && d <= 0x10 ? 13             /* food (0x31/0x32) */
+              : d >= 0x15 && d <= 0x18 ? 30             /* a monster hits (0x49884) */
+              : d >= 0x19 && d <= 0x1C ? 31             /* a ghost hits (0x49876, kind 0x12) */
+              : d == 0x1D ? 29                          /* a magic potion used (0x470A8) */
+              : d >= 0x27 && d <= 0x2A ? 38             /* treasure, potions, amulets (0x519C2...) */
+              : d == 0x2F ? (mugger ? 45 : 41)          /* the thief / mugger appears (0x4DFCA) */
+              : 0;                                      /* (kept: Death 0x2B-0x2E -- silent in the arcade; transporter
+                                                           0x30, trap 0x31 -- no arcade effect found; music) */
+        if (e) { g2_fx(e); return; }
     }
+    orig_sound_req(c);
+    /* (the low-health beep 0x11-0x14 stays Gauntlet 4's; the words: g2_low_warn, by the arcade's rules) */
 }
 
 /* The panel's hero names (0x1F6D0 prints them per player from fixed print records 0x34A92 +
@@ -5498,10 +6882,17 @@ static void orb_leave(M68K *c, uint32_t pl, int cell, int stairs)
 #define DLG_ORB_RECONSIDER 0x0FB006u                    /* X6: after the question, when anyone said NO (G4 0x16A6E, list 0x2EE34) */
 static int orb_heroes, orb_dead;                         /* heroes in the Orb chamber; of them, gone by Morack's end */
 static void (*orig_orb_question)(M68K *);
+static void orb_question_body(M68K *c);
 static void orb_question(M68K *c)                        /* 0x169A2: floor 11 begins */
 {
-    int i, n, yes = 0;
     if (!orb_vault()) { orig_orb_question(c); return; }
+    in_talk_loop++; orb_question_body(c); in_talk_loop--;   /* (its boxes and waits run before play: a scene, so the zoomed
+                                                           view stays -- user 2026-12-09: "the zooming-in still happens when
+                                                           going up to the Orb chamber and the dialogue box pops up") */
+}
+static void orb_question_body(M68K *c)
+{
+    int i, n, yes = 0;
     for (i = 0; i < 4; i++) {                            /* keys and bomb potions are taken */
         uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)i;
         wr16(pl + 0xCC, 0); wr16(pl + 0xCE, 0); orb_yes[i] = 0;
@@ -5549,9 +6940,23 @@ static void dragon_dead(M68K *c)                         /* 0x1690A: the castle'
         wr8(0xFFE8E1, 0);
         return;
     }
-    orig_dragon_dead(c);
+    in_talk_loop++; orig_dragon_dead(c); in_talk_loop--;   /* (its boxes and the waits between them: a scene, as a talk box --
+                                                           the zoomed view and the floors stay; user 2026-12-09) */
 }
 static void (*orig_merchant_end)(M68K *);
+static void (*orig_hub_exit)(M68K *);
+static void hub_exit(M68K *c)                            /* 0x6CFA: an exit cell touched (a0 = hero, d5 = cell) */
+{
+    /* Gauntlet IV: after the castle ($FFE866) the hub's doorways do nothing (no sound), and the Magical Room (row 31)
+       opens only after the merchant's ending talk ($FFE867). GAUNTLET III clears $FFE866 for Morack's second form, so
+       the same rule from the state (user 2026-12-08: "once you finish the Vault, you should never be able to access
+       any of the dungeons ... fake exits (but with no announcer)"). */
+    if (mods_quest_nes() && (orb_state == ORB_EPILOGUE || orb_state == ORB_END2) && rd16(0xFFE842) == 1
+        && !rd16(c->a[0] + 0x5A) && ((c->d[5] & 0xFFFF) >> 5 != 31 || orb_state != ORB_END2)) {
+        static long said; if (getenv("G4MODDEBUG") && cur_frame > said + 60) { said = cur_frame; fprintf(stderr, "f%ld GAUNTLET III hub: doorway %d,%d closed (Vault done)\n", cur_frame, c->d[5] & 31, (c->d[5] & 0xFFFF) >> 5); }
+        return; }
+    orig_hub_exit(c);
+}
 static void merchant_end(M68K *c)                        /* 0x166EC: the merchant's talk after the castle */
 {
     if (mods_quest_nes() && orb_state == ORB_EPILOGUE)   /* E1 / E3 / E4 by the heroes lost in the finale (Gauntlet IV's own
@@ -5564,8 +6969,12 @@ static void orb_tick(M68K *c)                            /* play_tick */
 {
     int p;
     if (!mods_enabled || !quest_nes) return;
-    if (orb_state == ORB_END2 && rd16(0xFFE842) == 1) {   /* the epilogue told: the Quest ends (the hub's exit row) */
+    if (orb_state == ORB_END2 && rd16(0xFFE842) == 1) {   /* the epilogue told: the heroes walk into the Magical Room
+                                                           (the hub's exit row, Gauntlet IV's Quest end) themselves --
+                                                           ending 2 then (user 2026-12-08: no jump there; G4ORBEND=1
+                                                           test aid: the old jump) */
         uint32_t pl = rd32(0xFF0B50);
+        if (!getenv("G4ORBEND")) return;
         if (orb_timer > 0 && --orb_timer == 0 && pl && !rd16(pl + 0x5A)) orb_leave(c, pl, 31 * 32 + ((rd16(pl + 2) + 8) >> 4 & 31), 0);
         else if (!orb_timer) orb_timer = 1;
         return;
@@ -5580,8 +6989,21 @@ static void orb_tick(M68K *c)                            /* play_tick */
     if (rd16(0xFFE846) == 10 && (orb_state == ORB_DRAGON2 || (orb_state == ORB_NONE && !rd8(0xFFE866))) && getenv("G4ORBSLAY")) {   /* test aid: G4ORBSLAY=1 puts
                                                            player 1 in the arena (16,14), where the dragon shows, and
                                                            starts its death a second later */
-        static int n; ++n; if (n == 60) orb_test_warp(16, 14); if (n == 120) { wr8(0xFFE877, 0xFF); wr16(0xFFE912, 0x40); } }   /* (G4ORBSLAY: the dragon's death
+        static int n; ++n; if (n == 60) { int wx = 16, wy = 14; if (getenv("G4SLAYAT")) sscanf(getenv("G4SLAYAT"), "%d,%d", &wx, &wy); orb_test_warp(wx, wy); } if (getenv("G4SLAYPH") && (n == 100 || n == 700)) {   /* test aid: the fight's two stages (0x1457A / 0x1459E) */
+            wr16(0xFFE942, n == 100 ? 1 : 2); wr16(0xFFE944, 0); wr8(0xFFE946 + (n == 100 ? 0 : 1), 0xFF); }
+        if (n == (getenv("G4SLAYN") ? atoi(getenv("G4SLAYN")) : 120) && atoi(getenv("G4ORBSLAY")) == 2) {   /* (=2: the killing hit's own steps, 0x144E4..0x14548) */
+            M68K s2 = *c; uint32_t a2 = rd32(0x3572E + 4u * rd16(0xFFE900));
+            c->d[1] = 0x40; c->d[3] = 4u * rd16(0xFFE900); c->a[2] = a2; c->a[0] = rd32(0xFFE646 + rd16(a2 + 0x44)); JSR(c, 0x002A4A, 0x021D08);
+            c->d[1] = 0x3E; JSR(c, 0x002A4A, 0x01F616); JSR(c, 0x002A4A, 0x0145C4); c->d[1] = 0x11; JSR(c, 0x002A4A, 0x01F664);
+            s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2; } else if (n == 120) { wr8(0xFFE877, 0xFF); wr16(0xFFE912, 0x40); } }   /* (=2: health 3, the hero shoots it) */   /* (G4ORBSLAY: the dragon's death
                                                            countdown 0x1486E starts 2 s into the floor) */
+    if (rd16(0xFFE846) == 10 && orb_state == ORB_DRAGON2 && rd8(0xFFE878) != 0x0F) {   /* the second fight: the four
+                                                           crystals stay off (G4 clears them at the first death,
+                                                           0x1477C, and turns one back on per health step, 0x14296) */
+        wr8(0xFFE878, 0x0F); wr8(0xFFE8E4, 0xFF); }
+    if (rd16(0xFFE846) == 10 && getenv("G4DRAGONHP") && cur_frame % 120 == 0)   /* test aid: the castle dragon's health
+                                                           and crystals */
+        fprintf(stderr, "f%ld dragon hp %d crystals %02X state %d awake %02X dying %02X revive %d logic %02X point %d,%d view %d-%d %d-%d\n", cur_frame, rd16(0xFFE902), rd8(0xFFE878), orb_state, rd8(0xFFE876), rd8(0xFFE877), rd16(0xFFE914), rd8(0xFFE874), (int16_t)rd16(0xFFE8FC), (int16_t)rd16(0xFFE8FE), (int16_t)rd16(0xFFE750), (int16_t)rd16(0xFFE752), (int16_t)rd16(0xFFE754), (int16_t)rd16(0xFFE756));
     if (orb_state == ORB_GONE && getenv("G4ORBWARP2")) {   /* test aid: G4ORBWARP2=x,y after the Orb is shot */
         static int done; int x, y; if (!done && sscanf(getenv("G4ORBWARP2"), "%d,%d", &x, &y) == 2) { done = 1; orb_test_warp(x, y); } }
     if (rd16(0xFFE846) == 10 && orb_state == ORB_DRAGON2_WON && orb_timer > 0) {
@@ -5635,6 +7057,7 @@ static void orb_tick(M68K *c)                            /* play_tick */
 }
 static void play_tick(M68K *c)
 {
+    music_volume_watch(c);
     shop_tick(c);                                        /* a hero joined: shop upgrades (Arcade, Quest) */
     floor_frame = cur_frame;
     if (rd16(0xFFE7EA)) { orig_play_tick(c); return; } /* a hint box holds the game (0x958): everything
@@ -5645,7 +7068,10 @@ static void play_tick(M68K *c)
         static uint32_t last; uint32_t r = rd32(0xFFE75C) ^ rd16(0xFFE846);
         if (cur_frame % 300 == 0) fprintf(stderr, "f%ld hero %d,%d\n", cur_frame, rd16(0xFF0042) / 16, rd16(0xFF0044) / 16);
         if (r != last) { int x, y; last = r; fprintf(stderr, "map floor %d (hero %d,%d):\n", rd16(0xFFE846), rd16(0xFF0042) / 16, rd16(0xFF0044) / 16);
-            for (y = 0; y < 32; y++) { fprintf(stderr, "%2d ", y); for (x = 0; x < 32; x++) fprintf(stderr, "%02X", rd8(0xFFE246 + (uint32_t)(y * 32 + x))); fprintf(stderr, "\n"); } } }
+            for (y = 0; y < 32; y++) { fprintf(stderr, "%2d ", y); for (x = 0; x < 32; x++) fprintf(stderr, "%02X", rd8(0xFFE246 + (uint32_t)(y * 32 + x))); fprintf(stderr, "\n"); }
+            if (g2_active) { fprintf(stderr, "extras (g2_cell type; lower case = drawn hidden):\n");   /* (+ the Gauntlet II extras) */
+                for (y = 0; y < 32; y++) { fprintf(stderr, "%2d ", y); for (x = 0; x < 32; x++) { int k = y * 32 + x;
+                    fprintf(stderr, wall_hidden(k) ? "%02x" : "%02X", g2_cell[k]); } fprintf(stderr, "\n"); } } } }
     if (getenv("G4SAYALL") && cur_frame >= atol(getenv("G4SAYALL")) && (cur_frame - atol(getenv("G4SAYALL"))) % 150 == 0) {
         long n = (cur_frame - atol(getenv("G4SAYALL"))) / 150;   /* test aid: speak phrase n (0x1F616), one every 2.5 s */
         if (n < 0x34) { M68K save = *c; c->a[0] = 0xFF0040; c->d[1] = (uint32_t)n; JSR(c, 0x003DA0, 0x01F616);
@@ -5732,7 +7158,10 @@ static void play_tick(M68K *c)
             }
         }
     }
+    {   const char *t = getenv("G4SLOWAT");               /* test aid: monsters slowed (as by a poison shot) at that frame */
+        if (t && cur_frame == atol(t)) slow_timer = 600; }
     if (slow_timer > 0) slow_timer--;
+    if (level_set_g2 && g2_active) { slow_sound_tick(); rock_sound_tick(); }
     if (magic_frame >= 0 && cur_frame - magic_frame >= 2) {   /* super sorcerers killed by magic come back */
         int j;
         for (j = 0; j < magic_saved_n; j++) {
@@ -5760,21 +7189,42 @@ static void play_tick(M68K *c)
     }
     if (rule_say && level_set_g2 && g2_active) {        /* narration: the maze's rules, once at its start */
         rule_say = 0;
-        if (rd16(0xFFE760) > 8 && !in_room) {          /* after level 8, sometimes (user, arcade): a taunt */
+        hpot_due = rd16(0xFFE760) >= 6 && room_kind != 1 && hpot_count == 0;   /* (a hidden potion: see below) */
+        if (rd16(0xFFE760) >= 6 && !in_room) {         /* arcade 0x483BA: from level 6, 1 in 8 (rnd(16) > 13) a taunt
+                                                           (was: user 2026-11-22, after level 8, 1 in 2) */
             static const short taunt[3] = {17, 14, 32};  /* "try this level now", "try and find the way out",
                                                            "let's see you get out of here" */
-            unsigned r = (unsigned)(rd16(0xFFE7E8) ^ (uint16_t)cur_frame) % 6u;
-            if (r < 3) g2_say(taunt[r]);               /* half the time: nothing */
+            if (g2_rnd(16, 22) > 13) g2_say(taunt[g2_rnd(3, 23)]);
         }
         if (inv_rule) g2_say(179);                     /* "some walls are invisible" */
         if (pvp_rule & 2) g2_say(112);                 /* "your shots now hurt other players" */
         else if (pvp_rule & 1) g2_say(98);             /* "your shots now stun other players" (sound test 140) */
-        if (g2_cell[4] == 27) g2_say(180);             /* "exits may move around" (sound test 206) */
+        if (g2_mark[4] == 27) g2_say(180);             /* "exits may move around" (sound test 206) */
+    }
+    if (hpot_due && level_set_g2 && !level_set_g3 && g2_active) {
+        /* HIDDEN POTION (Gauntlet II 0x43F68 / 0x42E9A, traced 2026-12-04): at a maze's start, from level 6, not in a
+           secret room, when the countdown $904B7E is 0: object 0x3D (one of 6 power potions, picture 0xA728 + rnd(6) x 4)
+           on a random empty square (rnd(0x3E0) + 0x20, then + 0x51 until free), and the countdown = 3 (-1 at the end of
+           each normal maze after level 6) -> levels 6, 10, 14, ... The maze-start message (0x4BE24, same condition):
+           "FIND THE HIDDEN POTION", said 1 in 4 (sound test 155). Here a Gauntlet 4 power potion 0x26-0x2B. */
+        int cell = (int)g2_rnd(0x3E0, 30) + 0x20, tries;
+        hpot_due = 0;
+        for (tries = 0; tries < 1024; tries++, cell = (cell + 0x51) & 0x3FF)
+            if (cell >= 32 && !rd8(0xFFE246 + (uint32_t)cell) && !rd32(0xFFC246 + 4u * (uint32_t)cell) && !g2_cell[cell] && !player_on(cell)) break;
+        if (tries < 1024) {
+            set_cell(c, cell, 0x26 + (int)g2_rnd(6, 31));
+            hpot_count = 3;
+            snprintf(banner, sizeof banner, "FIND THE HIDDEN POTION"); banner_until = cur_frame + 240;
+            if (!g2_rnd(4, 32)) g2_say(115);
+            if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld hidden potion at (%d,%d)\n", cur_frame, cell & 31, cell >> 5);
+        }
     }
     if (rnd_msg && level_set_g2 && g2_active) { snprintf(banner, sizeof banner, "%s", rnd_msg); banner_until = cur_frame + 240; rnd_msg = NULL; }
     if (level_set_g2 && g2_active && !super_found) find_super_sorcerers();
     if (level_set_g2 && g2_active && !dragon.placed) dragon_place(c);
     if (level_set_g2 && g2_active) dragon_tick();
+    if (getenv("G4DRAGONHIT") && level_set_g2 && g2_active && dragon.cell >= 0 && dragon_state == 2 && cur_frame % 30 == 0)
+        dragon_hit(c, dragon_block(dragon_head()), cur_frame);   /* test aid: a head hit every 30 frames once awake */
     if (level_set_g2 && g2_active && !exits_done) exits_init(c);
     if (level_set_g2 && g2_active) exits_tick(c);
     if (level_set_g2 && g2_active && in_room) room_tick(c);
@@ -5829,11 +7279,102 @@ static void overlay_busy(pxctx_t *C, long frame)
     for (i = 0; i < n_acid; i++) busy_box(C, acid[i].x - 4, acid[i].y - 4, 24, 24);
 }
 /* drawn over the maze (plane B world pixel wx, wy in the 512x512 plane); 0 = nothing */
+/* Gauntlet II wall styles 0-5: the colour number at (x, y) of a wall cell with neighbour pattern mask (sheet = picture
+   180 + style, its table = 186 + style: entry quarter * 256 + mask = the tile's place in the sheet, 16 tiles a row) */
+static int wall05_px_at(int pk, int style, int mask, int x, int y, int *sx, int *sy)
+{
+    static int tk[6] = {-2, -2, -2, -2, -2, -2}, tk_n = -1;
+    int q = (y >> 3) * 2 + (x >> 3), e, idx;
+    if (tk_n != n_g2pic) { int k; for (k = 0; k < 6; k++) tk[k] = g2pic_find(186 + k); tk_n = n_g2pic; }
+    if (tk[style] < 0) return 0;
+    e = (q * 256 + (mask & 255)) * 4; idx = g2pic[tk[style]].px[e] | g2pic[tk[style]].px[e + 1] << 8;
+    if ((idx >> 4) * 8 >= g2pic[pk].h) return 0;
+    *sx = (idx & 15) * 8 + (x & 7); *sy = (idx >> 4) * 8 + (y & 7);
+    return g2pic[pk].px[(*sy * 128 + *sx) * 4];
+}
+/* GRAPHICS PACKS AND THE GAUNTLET II WALLS (styles 0-5; user 2026-12-04 "start on the Gauntlet II walls"): each wall
+   pixel names its place in the style's tile sheet, picture 180 + style (128 wide, 16 tiles a row), so a pack's
+   g2pic_180.png .. g2pic_185.png (the whole sheet x scale) replaces them. In a palette pack (pack.txt "colours =
+   palette") those hold colour numbers (R = number x 17, G = shade) and are coloured with the maze's wall colours
+   (mods_wall_colours); in other packs they are drawn as they are. A pack without them gets the sheet enlarged here
+   (mods_wall_sheet_up: Scale2x on the colour numbers, as the upscaled pack does for Gauntlet 4's tiles). */
+static int wall_colset = -1, wall_pal_pk = -1;
+int mods_wall_colours(uint32_t pal[16])
+{
+    int k;
+    if (wall_colset < 0 || wall_pal_pk < 0 || wall_pal_pk >= n_g2pic) return 0;
+    for (k = 0; k < 16; k++) {
+        const uint8_t *q = g2pic[wall_pal_pk].px + (wall_colset * 16 + k) * 4;
+        pal[k] = (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+    }
+    return 1;
+}
+static void wall_scale2x(const uint8_t *in, int w, int h, uint8_t *out)   /* Scale2x (EPX), edges repeat */
+{
+    int x, y;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        uint8_t P = in[y * w + x], A = in[(y > 0 ? y - 1 : y) * w + x], B = in[y * w + (x < w - 1 ? x + 1 : x)],
+                C = in[y * w + (x > 0 ? x - 1 : x)], D = in[(y < h - 1 ? y + 1 : y) * w + x];
+        uint8_t *o = out + (2 * y) * (2 * w) + 2 * x;
+        o[0] = (C == A && C != D && A != B) ? A : P;
+        o[1] = (A == B && A != C && B != D) ? B : P;
+        o[2 * w] = (D == C && D != B && C != A) ? C : P;
+        o[2 * w + 1] = (B == D && B != A && D != C) ? D : P;
+    }
+}
+const uint8_t *mods_wall_sheet_up(int id, int scale)   /* the sheet of picture id (180-185) x scale, palette format */
+{
+    /* (asked from every draw thread at once: built under a lock, once per style and scale, and never freed --
+       a thread may still be reading it) */
+    static std::atomic<uint8_t *> cache[6][9]; static std::mutex mx;
+    int k = id - 180, pk, w = 128, h, sc, x, y; uint8_t *a, *b, *out;
+    if (k < 0 || k > 5 || scale < 2 || scale > 8) return NULL;
+    if ((out = cache[k][scale].load(std::memory_order_acquire))) return out;
+    std::lock_guard<std::mutex> lock(mx);
+    if ((out = cache[k][scale].load(std::memory_order_acquire))) return out;
+    if ((pk = g2pic_find(id)) < 0) return NULL;
+    h = g2pic[pk].h;
+    a = (uint8_t *)calloc((size_t)w * h * 64, 1); b = (uint8_t *)malloc((size_t)w * h * 64);
+    for (sc = 1; sc * 2 <= scale; sc *= 2) ;
+    {   int tx, ty;                                      /* tile by tile (its edges repeat): the sheet's neighbours are
+                                                           unrelated tiles */
+        uint8_t t0[64 * 64], t1[64 * 64];
+        for (ty = 0; ty < h / 8; ty++) for (tx = 0; tx < 16; tx++) {
+            int ts = 8, i, j;
+            for (j = 0; j < 8; j++) for (i = 0; i < 8; i++) t0[j * 8 + i] = g2pic[pk].px[((ty * 8 + j) * w + tx * 8 + i) * 4] & 15;
+            while (ts < 8 * sc) { wall_scale2x(t0, ts, ts, t1); memcpy(t0, t1, (size_t)(4 * ts * ts)); ts *= 2; }
+            for (j = 0; j < ts; j++) for (i = 0; i < ts; i++) a[(ty * ts + j) * (w * sc) + tx * ts + i] = t0[j * ts + i];
+        }
+    }
+    out = (uint8_t *)malloc((size_t)w * h * scale * scale * 4);
+    for (y = 0; y < h * scale; y++) for (x = 0; x < w * scale; x++) {   /* (3, 5-7: the nearest of the 2x/4x picture) */
+        uint8_t v = a[(y * sc / scale) * (w * sc) + x * sc / scale], *o = out + ((size_t)y * w * scale + x) * 4;
+        o[0] = (uint8_t)(v * 17); o[1] = 128; o[2] = 0; o[3] = 255;
+    }
+    free(a); free(b);
+    if (getenv("G4WALLSHEET")) {                         /* test aid: write the enlarged sheet (grey = colour number) */
+        char fn[512]; FILE *f; int i;
+        snprintf(fn, sizeof fn, "%s/wallsheet_%d_x%d.pgm", getenv("G4WALLSHEET"), id, scale);
+        if ((f = fopen(fn, "wb"))) { fprintf(f, "P5 %d %d 255\n", w * scale, h * scale);
+            for (i = 0; i < w * h * scale * scale; i++) fputc(out[4 * i], f); fclose(f); }
+    }
+    cache[k][scale].store(out, std::memory_order_release);
+    return out;
+}
+static void wall_dump(int pk, int id)                    /* --dump-tiles: the sheet in palette format (a pack's start) */
+{
+    static uint8_t done[6]; int k = id - 180, i, n; uint8_t *o;
+    if (k < 0 || k > 5 || done[k]) return;
+    done[k] = 1; n = 128 * g2pic[pk].h; o = (uint8_t *)malloc((size_t)n * 4);
+    for (i = 0; i < n; i++) { o[4 * i] = (uint8_t)((g2pic[pk].px[4 * i] & 15) * 17); o[4 * i + 1] = 128; o[4 * i + 2] = 0; o[4 * i + 3] = 255; }
+    pack_dump_pic(id, 128, g2pic[pk].h, o); free(o);
+}
 uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
 {
     pxctx_t *C = &pxc[slot & 15];
     int f, x = wx & 15, y = wy & 15;
-    mods_overlay_calls++;
+    if (!slot) mods_overlay_calls++;                    /* (main thread only: a counter every zoom helper bumps per pixel
+                                                           made 16 threads slower than 1 -- 2026-12-08) */
     C->pic_id = -1; C->pic_scale = 256;
     if (orb_shown() && ((wy >> 4) & 31) * 32 + ((wx >> 4) & 31) == ORB_CELL && (frame - play_frame <= 600 || in_pause_loop)) {
         int dx = x * 2 - 15, dy = y * 2 - 15, r = dx * dx + dy * dy;   /* the Sacred Orb: the amulets' placeholder jewel,
@@ -5849,21 +7390,24 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
     {   /* Gauntlet II's own wall art for wall styles 6-15, which Gauntlet IV does not have (g2walls.cpp, g2pics.cpp ids
            130-157): over every plain wall cell. GAUNTLET III: the plan's wall type and colour; the Gauntlet II level
            set: the maze's own (row-0 marker 34) */
-        int style = 0, colset = 0;
+        int style = -1, colset = 0;
         if (mods_quest_nes() && nq_lab >= 0 && rd16(0xFFE842) == 0) {
             const nq_stage_t *st = &nq_labs[nq_lab].stage[nq_stage];
-            if (st->wall >= 6 && st->wall <= 15) { style = st->wall; colset = st->wall_col & 15; }
-        } else if (level_set_g2 && !level_set_g3 && g2_wall_style) { style = g2_wall_style & 15; colset = g2_wall_style >> 4; }
-        if (style) {
+            if (st->wall >= 0 && st->wall <= 15 && (st->wall >= 6 || g2pic_find(180) >= 0)) { style = st->wall; colset = st->wall_col & 15; }
+        } else if (level_set_g2 && !level_set_g3 && g2_wall_style && ((g2_wall_style & 15) >= 6 || g2pic_find(180) >= 0)) {
+            style = g2_wall_style & 15; colset = (g2_wall_style >> 4) & 15; }
+        if (style >= 0) {
             int cx = (wx >> 4) & 31, cy = (wy >> 4) & 31, cell = cy * 32 + cx;
               /* per cell, once a frame: its picture or -1 (this
                                                            ran for every pixel of every cell: slow zoomed out) */
             if (C->c_frame[cell] == frame + 1 && C->c_pk[cell] >= -1) {
                 int pk = C->c_pk[cell];
                 if (pk >= 0 && C->pal_pk >= 0) {
-                    int v = g2pic[pk].px[(y * 16 + x) * 4];
+                    int wsx = 0, wsy = 0;
+                    int v = style < 6 ? wall05_px_at(pk, style, C->c_mask[cell], x, y, &wsx, &wsy) : g2pic[pk].px[(y * 16 + x) * 4];
                     const uint8_t *q = g2pic[C->pal_pk].px + (colset * 16 + v) * 4;
-                    pic_pk(C, pk, x, y);
+                    wall_colset = colset; wall_pal_pk = C->pal_pk;
+                    if (style >= 6) pic_pk(C, pk, x, y); else pic_at(C, 180 + style, wsx, wsy);
                     return 0x1000000u | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
                 }
                 goto no_wall;
@@ -5874,7 +7418,28 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
                                                                        walls like the others; user 2026-11-27) */
                 int blk, pk;
                 if (C->pal_pk <= 0) C->pal_pk = g2pic_find(157);   /* (a table look-up: cheap) */
-                if (style == 6 || style == 11) {           /* by the 4 straight neighbours (Gauntlet II's majority pick) */
+                if (style < 6) {                           /* by the 8 neighbours (g2walls.cpp g2_wall_tables): the
+                                                           style's tile sheet 180+ and table 186+ */
+                    int n = 0, k = 0, dx, dy, c;
+                    for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
+                        int nc;
+                        if (!dx && !dy) continue;
+                        nc = (((cy + dy) & 31) * 32) + ((cx + dx) & 31); c = rd8(0xFFE246 + (uint32_t)nc);
+                        if (c >= 0x09 && c < 0x13 && !wall_hidden(nc)) n |= 1 << k;
+                        k++;
+                    }
+                    pk = g2pic_find(180 + style);
+                    C->c_pk[cell] = (short)pk; C->c_mask[cell] = (short)n;
+                    if (pk >= 0 && C->pal_pk >= 0) {
+                        int wsx = 0, wsy = 0, v = wall05_px_at(pk, style, n, x, y, &wsx, &wsy);
+                        const uint8_t *q = g2pic[C->pal_pk].px + (colset * 16 + v) * 4;
+                        wall_colset = colset; wall_pal_pk = C->pal_pk;
+                        pic_at(C, 180 + style, wsx, wsy);
+                        if (pack_dumping) wall_dump(pk, 180 + style);
+                        return 0x1000000u | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+                    }
+                    goto no_wall;
+                } else if (style == 6 || style == 11) {    /* by the 4 straight neighbours (Gauntlet II's majority pick) */
                     static const int shape[16] = {9, 10, 0, 13, 5, 3, 11, 7, 4, 14, 1, 2, 12, 8, 6, 15};
                     int n = 0, c;
 #define WALLAT(xx, yy) (c = rd8(0xFFE246 + (uint32_t)((((yy) & 31) * 32) + ((xx) & 31))), c >= 0x09 && c < 0x13)
@@ -5903,13 +7468,13 @@ no_wall:
     if (C->m_frame != frame + 1) overlay_busy(C, frame);    /* the cells anything below may draw on, once a frame */
     if (!C->busy[((wy >> 4) & 31) * 32 + ((wx >> 4) & 31)] && !busy_off) return 0;
     f = g2_cell[((wy >> 4) & 31) * 32 + ((wx >> 4) & 31)];
-    if (f) mods_overlay_hits++;
+    if (f && !slot) mods_overlay_hits++;
     if (f == 1) {                                         /* stun tile: a lattice of sparks */
         pic_at(C, SH_STUN, x, y);
         if (x > 1 && x < 14 && y > 1 && y < 14 && ((x + y) & 3) == 0) return 0x1000000u | 0xF0D040u;
         return 0;
     }
-    if (exit_real >= 0 && g2_cell[4] == 27 && exit_timer <= 32 && ((frame >> 2) & 1) &&   /* the exit blinks */
+    if (exit_real >= 0 && g2_mark[4] == 27 && exit_timer <= 32 && ((frame >> 2) & 1) &&   /* the exit blinks */
         ((wy >> 4) & 31) * 32 + ((wx >> 4) & 31) == exit_pos[exit_real])                  /* before it jumps */
         return 0x1000000u | 0x101010;
     if (dragon.fb) {                                      /* its fireball: a 2x2-square blaze (user, footage) */
@@ -5937,7 +7502,7 @@ no_wall:
             }
             if (q[3]) {                                  /* darker as it is hurt (user, from the arcade
                                                            footage): bright, dark, very dark red */
-                int sc = dragon.hp > 13 ? 256 : dragon.hp > 6 ? 165 : 100;
+                int sc = dragon.hp > DRAGON_HITS * 2 / 3 ? 256 : dragon.hp > DRAGON_HITS / 3 ? 165 : 100;
                 C->pic_scale = sc;
                 return 0x1000000u | (uint32_t)((q[0] * sc >> 8) << 16 | (q[1] * sc >> 8) << 8 | (q[2] * sc >> 8));
             }
@@ -6243,7 +7808,8 @@ int mods_layout_wide(void) { return zoom_tier_f() > 1000 && (mods_online ? (net_
 static int zoom_tier_f(void)                             /* the zoom the joined players own (no "playing" check) */
 {
     uint16_t m = rd16(0xFFE838); int p, t = 0;
-    if (!mods_enabled || (m != 0 && m != 1)) return 0;
+    if (!mods_enabled || (m != 0 && m != 1) || rd8(0xFFE820)) return 0;   /* (not the attract demo: its hero counts as
+                                                          joined and took the owned zoom -- user 2026-12-06) */
     if (getenv("G4ZOOM")) return atoi(getenv("G4ZOOM"));   /* test aid: G4ZOOM=1750 (1.75x) */
     if (mods_online) t = net_upg[0][m ? SB_QZOOM : SB_AZOOM];
     else for (p = 0; p < 4; p++)
@@ -6255,13 +7821,40 @@ static int zoom_tier_f(void)                             /* the zoom the joined 
    column (g4host.cpp zoom_frame) and the 52 pixels it frees show more maze -- the view widens, and with it the active
    area (active_list), which is game logic: online the host's setting (its shop bytes, SB_ULT bit 3). */
 int mods_compact(void) { return mods_enabled && (mods_online ? (net_upg[0][SB_ULT] >> 3) & 1 : host_compact_panel()); }
-int mods_played_now(void) { return play_frame == cur_frame; }   /* the maze was played this frame (else held: a menu,
+/* PLAYER CAMERAS (user 2026-12-04: "per-player camera", both split screen and own view online; heroes may split up
+   anywhere). The game logic part, the same on every computer: with the option on (online: the host's, shop byte SB_ULT
+   bit 5) and two or more heroes in Arcade / Quest / Record (not on a boss floor), the heroes move freely (hero_run: the
+   game's own off-screen flag $FFE7B5 while each moves), the whole maze stays active (active_list, as SEE ENTIRE MAP;
+   the list keeps the objects nearest ANY hero), the generators count what is near the heroes, and magic (0x4E3C) only
+   reaches the caster's screen. The pictures (one view per hero) are g4host.cpp's. */
+static int mods_pcam_on(void)                            /* the option, in a mode it works in */
+{
+    uint16_t m = rd16(0xFFE838);
+    if (!mods_enabled || !(m == 0 || m == 1 || m == 3) || rd8(0xFFE876)) return 0;
+    return mods_online ? (net_upg[0][SB_ULT] >> 5) & 1 : host_split_screen();
+}
+int mods_pcam(void) { return mods_pcam_on() && (int16_t)rd16(0xFF0B60) >= 1; }   /* (count - 1: two or more heroes) */
+int mods_pcam_hero(int k, int *x, int *y)               /* the k-th hero in play (the list $FF0B50): its position */
+{
+    uint32_t pl;
+    if (k < 0 || k > (int16_t)rd16(0xFF0B60) || k > 3) return -1;
+    pl = rd32(0xFF0B50 + 4u * (uint32_t)k) & 0xFFFFFF;
+    if (pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4) return -1;
+    *x = rd16(pl + 2) & 0x1FF; *y = rd16(pl + 4) & 0x1FF;
+    return (int)((pl - 0xFF0040) / 0x2C4);              /* the player (record) */
+}
+int mods_played_now(void)                                /* (the picture is drawn after cur_frame moved on: the last frame
+                                                           counts -- was "== cur_frame", never true there, so the zoomed view's
+                                                           hold at CAMP never armed; user 2026-12-08: letters at CAMP again) */
+{
+    return play_frame >= cur_frame - 1 && !in_pause_loop && !in_talk_loop && !rd16(0xFFE7EA);
+}   /* the maze was played this frame (else held: a menu,
                                                            a hint / talk box, the pause loop) */
 int mods_view_zoom(void)
 {
     uint16_t m = rd16(0xFFE838); int f = mods_zoom_now();
     if (f > 1000) return f;
-    if (!mods_compact() || m > 3) return 0;
+    if ((!mods_compact() && !mods_pcam()) || m > 3) return 0;   /* (player cameras: the zoom picture draws the views) */
     extern int zoom_quit_hold;
     if (play_frame < cur_frame - 10 && !rd16(0xFFE7EA) && !in_pause_loop && !in_talk_loop && !zoom_quit_hold) return 0;   /* (as mods_zoom_now: playing) */
     return 1000;
@@ -6297,8 +7890,11 @@ int mods_zoom_records(uint16_t *rec, int max)
     if (crowd) for (k = 0; k < 8; k++) { uint32_t o = 0xFFA834 + 0x1Cu * (uint32_t)k; if (g4_mem[o]) n = zrec_add(rec, n, max, o + 0x14); }
     if (!crowd) for (k = 0; k < 0x38; k++) {
         uint32_t o = rd32(0xFFE726 - 4u * (uint32_t)(k + 1)) & 0xFFFFFF;
-        if (o && rd16(o)) n = zrec_add(rec, n, max, o + 6);
-    }
+        if (o && rd16(o) && !(rd16(o) == 0x34 && !rd8(0xFFE874) && !getenv("G4NODRAGONSKIP"))) n = zrec_add(rec, n, max, o + 6);
+    }                                                    /* (a dead dragon's pieces, type 0x34, stay in this list with
+                                                           their last places; once its logic is off -- $FFE874 clear --
+                                                           they are not drawn: their tiles may hold a talk box's font by
+                                                           then -- user 2026-12-09: letters where the Gold Dragon died) */
     for (k = 0; k < nb; k++) { uint32_t o = rd32(0xFF0B50 + 4u * (uint32_t)k) & 0xFFFFFF; if (o && rd16(o + 0x5A)) n = zrec_add(rec, n, max, o + 6); }
     for (k = 0; k < cnt; k++) {
         uint32_t o = rd32(0xFFAA64 + 4u * (uint32_t)k) & 0xFFFFFF;
@@ -6349,6 +7945,10 @@ static void hero_run(M68K *c)                             /* 0x5C0A, a0 = the he
 {
     int f = mods_view_zoom(), vw, vh, cx, cy, k, set = 0; uint16_t sv[4];
     uint32_t pl = c->a[0];
+    if (mods_pcam() && !rd8(0xFFE7B5)) {                 /* PLAYER CAMERAS: no screen box at all */
+        wr8(0xFFE7B5, 0xFF); orig_hero_run(c); wr8(0xFFE7B5, 0);
+        return;
+    }
     if (f > 1000 || (f == 1000 && mods_compact())) if (!rd8(0xFFE876) && !rd8(0xFFE7B5) && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) {
         int hx = rd16(pl + 2) & 0x1FF, hy = rd16(pl + 4) & 0x1FF, rel[4], g[4];
         vw = mods_view_width() * f / 1000; vh = 224 * f / 1000;
@@ -6368,6 +7968,49 @@ static void hero_run(M68K *c)                             /* 0x5C0A, a0 = the he
     }
     orig_hero_run(c);
     if (set) for (k = 0; k < 4; k++) wr16(0xFFE750 + 2u * (uint32_t)k, sv[k]);
+}
+/* ZOOM: the camera (user 2026-12-02/04, Arcade solo, full zoom, the Elf in a wrapping maze: "screen wrapping stops when
+   going right"). 0x3EB8 steps the camera towards the heroes' centre ($FFE73C) at $FFE73A pixels a frame, but takes the
+   step on an axis only while every hero stays inside the UNZOOMED screen (0x3F5C-0x402A). Zoomed, hero_run lets the heroes
+   roam the whole view, so a hero faster than the camera got ahead of it and from then on every step failed the test --
+   the view froze until the hero walked back towards it. Zoomed, the camera runs as with G4's own free camera ($FFE7B5,
+   the off-screen rule: 0x3F34 takes the step at once); hero_run still keeps the heroes in the zoomed view. Game state +
+   shared shop bytes only: online copies agree. */
+static void (*orig_camera)(M68K *);
+static void camera(M68K *c)                              /* 0x3EB8 */
+{
+    int f = mods_view_zoom();
+    if ((f > 1000 || (f == 1000 && mods_compact()) || mods_pcam_on()) && !rd8(0xFFE876) && !rd8(0xFFE7B5) && !getenv("G4NOCAMFIX")) {
+        wr8(0xFFE7B5, 0xFF); orig_camera(c); wr8(0xFFE7B5, 0);
+        wr16(0xFFE740, rd16(0xFFE740) & 0x1FF); wr16(0xFFE742, rd16(0xFFE742) & 0x1FF);   /* (that path stores the
+                                                           camera unmasked: 468 + 200 = 668; the normal one keeps 0..511) */
+        return;
+    }
+    orig_camera(c);
+}
+/* PLAYER CAMERAS: magic (0x4E3C, a0 = the caster) acts on every object in the active list -- with the whole maze
+   active it would clear the whole maze. For the call the list holds only the objects on the caster's own screen
+   (216 x 224 around the hero, as the unshared camera would show it; wider with a bought zoom), then it is put back. */
+static void (*orig_magic)(M68K *);
+static void magic(M68K *c)                               /* 0x4E3C */
+{
+    static uint32_t keep[ZOOM_LIST_MAX + 64];
+    int n = (int16_t)rd16(0xFFAF14) + 1, k, m = 0, f = mods_view_zoom(), hw, hh;
+    uint32_t pl = c->a[0];
+    if (!mods_pcam() || n <= 0 || n > ZOOM_LIST_MAX + 64 || pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4) { orig_magic(c); return; }
+    if (f < 1000) f = 1000;
+    hw = mods_view_width() * f / 2000 + 8; hh = 224 * f / 2000 + 8;
+    for (k = 0; k < n; k++) keep[k] = rd32(0xFFAA64 + 4u * (uint32_t)k);
+    for (k = 0; k < n; k++) {
+        uint32_t o = keep[k] & 0xFFFFFF; int ex, ey;
+        if (keep[k] & 0x80000000u) { wr32(0xFFAA64 + 4u * (uint32_t)m++, keep[k]); continue; }   /* (the routine skips these) */
+        ex = ((rd16(o + 2) - rd16(pl + 2) + 256) & 0x1FF) - 256; ey = ((rd16(o + 4) - rd16(pl + 4) + 256) & 0x1FF) - 256;
+        if (ex >= -hw && ex <= hw && ey >= -hh && ey <= hh) wr32(0xFFAA64 + 4u * (uint32_t)m++, keep[k]);
+    }
+    wr16(0xFFAF14, (uint16_t)(m - 1));
+    orig_magic(c);
+    for (k = 0; k < n; k++) wr32(0xFFAA64 + 4u * (uint32_t)k, keep[k]);
+    wr16(0xFFAF14, (uint16_t)(n - 1));
 }
 static void (*orig_active_list)(M68K *);
 void (*orig_generator)(M68K *);
@@ -6432,8 +8075,10 @@ static void active_list(M68K *c)                         /* 0x1D6D8 */
     int f = mods_view_zoom(), vw, vh, cx, cy, l, r, t, b, row, col, rows, cols, n = 0, nb = 0;
     int bl = ((int16_t)rd16(0xFFE740) - 16) & 0x1FF, bt = ((int16_t)rd16(0xFFE742) - 16) & 0x1FF;   /* the game's own rectangle */
     zoom_base_count = -1;
-    if (f < 1000 || (f == 1000 && !mods_compact()) || rd8(0xFFE876)) { orig_active_list(c); return; }
+    int pcam = mods_pcam();
+    if (!pcam && (f < 1000 || (f == 1000 && !mods_compact()) || rd8(0xFFE876))) { orig_active_list(c); return; }
     vw = mods_view_width() * f / 1000; vh = 224 * f / 1000;
+    if (pcam) vw = vh = 512;                             /* PLAYER CAMERAS: the whole maze */
     if (vw > 512) vw = 512;                              /* (as the host's view) */
     if (vh > 512) vh = 512;
     cx = mods_zoom_start(0, (int16_t)rd16(0xFFE740) + 108 - vw / 2, vw) + vw / 2;   /* the view's centre (held inside a */
@@ -6446,6 +8091,8 @@ static void active_list(M68K *c)                         /* 0x1D6D8 */
     if (cols > 32) cols = 32;
     if (rows > 32) rows = 32;
     {   static uint32_t cand[1024]; static int dist[1024]; int nc = 0, k, gx = (int16_t)rd16(0xFFE740) + 108, gy = (int16_t)rd16(0xFFE742) + 112;
+        int hx[4], hy[4], nh = 0;                        /* PLAYER CAMERAS: each hero's own screen and distance */
+        if (pcam) for (k = 0; k < 4; k++) if (mods_pcam_hero(k, &hx[nh], &hy[nh]) >= 0) nh++;
         for (row = 0; row < rows; row++) for (col = 0; col < cols; col++) {
             int cy2 = ((b >> 4) - row) & 31, cx2 = ((r >> 4) - col) & 31, ddx, ddy;
             uint32_t e = rd32(0xFFC246 + 4u * (uint32_t)(cy2 * 32 + cx2)), o;
@@ -6453,6 +8100,17 @@ static void active_list(M68K *c)                         /* 0x1D6D8 */
             if (!e) continue;
             o = e & 0xFFFFFF; ox = rd16(o + 2); oy = rd16(o + 4);
             if (((ox - l) & 0x1FF) > ((r - l) & 0x1FF) || ((oy - t) & 0x1FF) > ((b - t) & 0x1FF)) continue;
+            if (nh) {                                    /* near any hero: within a screen of it (generators), and the
+                                                           distance to the nearest (the list's cap) */
+                int h, best = 1 << 30, near = 0;
+                for (h = 0; h < nh; h++) {
+                    int ex = ((ox - hx[h] + 256) & 0x1FF) - 256, ey = ((oy - hy[h] + 256) & 0x1FF) - 256;
+                    if (ex * ex + ey * ey < best) best = ex * ex + ey * ey;
+                    if (ex >= -124 && ex <= 124 && ey >= -128 && ey <= 128) near = 1;
+                }
+                nb += near; cand[nc] = e; dist[nc] = best; nc++;
+                continue;
+            }
             if (((ox - bl) & 0x1FF) <= 0xE8 && ((oy - bt) & 0x1FF) <= 0xF0) nb++;
             ddx = ((ox - gx + 256) & 0x1FF) - 256; ddy = ((oy - gy + 256) & 0x1FF) - 256;
             cand[nc] = e; dist[nc] = ddx * ddx + ddy * ddy; nc++;
@@ -6502,7 +8160,7 @@ static void quest_tally(M68K *c)                         /* 0x1C6E */
    no coins) it adds "credits per player" $FFE774 (Options; 10 = free play) to the shared pool $FFE772, then a coin
    (pool - 1 unless free play, coins +$D0 + 1, health + $FFE778 "health per coin"). Upgrades: credits 10-20 = the pool
    gets the rest up to that number on the first join; INFINITE = that player never takes from (or adds to) the pool;
-   OWN CREDITS = the player keeps a pool of their own (at least 9); START nnnnHP = each coin gives at least that much.
+   OWN CREDITS = the player keeps a pool of their own (at least 9); COIN MULTIPLIER xN = each coin gives N x the health.
    Everything here comes from game state and the shared shop bytes, so online copies stay in step. */
 static int16_t own_cred[4];
 static void (*orig_coin_start)(M68K *);
@@ -6523,9 +8181,9 @@ static void coin_start(M68K *c)                          /* 0x1F2F0 */
         wr16(0xFFE772, (uint16_t)(rd16(0xFFE772) + want - base));
     if (inf) { wr16(0xFFE774, opt); wr16(0xFFE772, shared); }
     else if (indiv) { own_cred[p] = (int16_t)rd16(0xFFE772); wr16(0xFFE772, shared); }
-    if (rd16(pl + 0xD0) > coins0 && lv[SB_HP]) {         /* a coin went in: START nnnnHP */
-        int32_t hpc = (int32_t)rd32(0xFFE778), v = shop_hp_value[lv[SB_HP] - 1];
-        if (v > hpc) wr32(pl + 0xB6, rd32(pl + 0xB6) + (uint32_t)(v - hpc));
+    if (rd16(pl + 0xD0) > coins0 && lv[SB_HP]) {         /* a coin went in: COIN MULTIPLIER xN (the game gave 1 x) */
+        int32_t hpc = (int32_t)rd32(0xFFE778), m = shop_mult_value[lv[SB_HP] - 1];
+        if (hpc > 0) wr32(pl + 0xB6, rd32(pl + 0xB6) + (uint32_t)((m - 1) * hpc));
     }
     if (getenv("G4MODDEBUG") && rd16(pl + 0xD0) != coins0)
         fprintf(stderr, "f%ld shop: player %d coin (first %d): pool %d own %d health %d\n", cur_frame, p, first, (int16_t)rd16(0xFFE772),
@@ -6943,7 +8601,8 @@ static void text_hurry(M68K *c)
    screen (0x242CC; the Options list has no room for another item), "G II No. n" with the sound's name under
    it, numbered as the arcade's service-mode sound test: 1-73 effects (g2_sfx.bin), 74-213 narration
    (g2_speech.bin, phrase G2T_NARR[n - 74] -- the sound board's table, as matdisc.cpp). Names: the user's own
-   listening (G2_SOUND_TEST.txt); effects have none except 58. Same keys as Gauntlet IV's rows: up/down row,
+   listening (G2_SOUND_TEST.txt); effects have none except 58. Hero grunts are numbered per hero (user
+   2026-12-04: the grunts go in the catalog only -- not played in the game). Same keys as Gauntlet IV's rows: up/down row,
    left/right number, A or C plays, B or Start returns. Shown only when g2_sfx.bin or g2_speech.bin is loaded. */
 static const unsigned char G2T_NARR[140] = {
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 22, 24, 28, 29, 31,
@@ -6960,28 +8619,27 @@ static const char *const G2T_NAME[140] = {
     "...IS ABOUT TO DIE", "LET'S SEE YOU GET OUT OF HERE", "...I'VE NOT SEEN SUCH BRAVERY",
     "...THAT WAS A HEROIC EFFORT", "SOMEONE SHOT THE FOOD", "THIEF STEALS FROM A PLAYER",
     "THIEF: YOU CAN'T CATCH ME", "MUGGER STEALS FROM A PLAYER", "MUGGER: YOU CAN'T CATCH ME", "ROBBER LAUGH 1",
-    "ROBBER LAUGH 2", "ROBBER LAUGH 3", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT",
-    "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT", "WIZARD GRUNT",
-    "WIZARD GRUNT", "WIZARD GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT",
-    "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "ELF GRUNT", "WARRIOR GRUNT", "WARRIOR GRUNT",
-    "WARRIOR GRUNT", "WARRIOR GRUNT", "WARRIOR GRUNT", "WARRIOR GRUNT", "WARRIOR GRUNT", "WARRIOR GRUNT",
-    "VALKYRIE GRUNT", "VALKYRIE GRUNT", "YOU JUST SHOT THE POTION", "YOUR SHOTS NOW STUN OTHER PLAYERS",
+    "ROBBER LAUGH 2", "ROBBER LAUGH 3", "WIZARD GRUNT 1", "WIZARD GRUNT 2", "WIZARD GRUNT 3", "WIZARD GRUNT 4",
+    "WIZARD GRUNT 5", "WIZARD GRUNT 6", "WIZARD GRUNT 7", "WIZARD GRUNT 8", "WIZARD GRUNT 9", "WIZARD GRUNT 10", "WIZARD GRUNT 11",
+    "WIZARD GRUNT 12", "WIZARD GRUNT 13", "ELF GRUNT 1", "ELF GRUNT 2", "ELF GRUNT 3", "ELF GRUNT 4", "ELF GRUNT 5", "ELF GRUNT 6",
+    "ELF GRUNT 7", "ELF GRUNT 8", "ELF GRUNT 9", "ELF GRUNT 10", "ELF GRUNT 11", "WARRIOR GRUNT 1", "WARRIOR GRUNT 2",
+    "WARRIOR GRUNT 3", "WARRIOR GRUNT 4", "WARRIOR GRUNT 5", "WARRIOR GRUNT 6", "WARRIOR GRUNT 7", "WARRIOR GRUNT 8",
+    "VALKYRIE GRUNT 1", "VALKYRIE GRUNT 2", "YOU JUST SHOT THE POTION", "YOUR SHOTS NOW STUN OTHER PLAYERS",
     "...NOW HAS...", "...LIMITED INVISIBILITY", "...EXTRA ARMOR", "...EXTRA SPEED", "...EXTRA MAGIC POWER",
-    "...EXTRA SHOT POWER", "...EXTRA SHOT SPEED", "...EXTRA FIGHT POWER", "WARRIOR GRUNT", "WARRIOR GRUNT",
-    "WARRIOR GRUNT", "DON'T SHOOT YOUR FRIENDS ON THIS LEVEL", "YOUR SHOTS NOW HURT OTHER PLAYERS",
+    "...EXTRA SHOT POWER", "...EXTRA SHOT SPEED", "...EXTRA FIGHT POWER", "WARRIOR GRUNT 9", "WARRIOR GRUNT 10",
+    "WARRIOR GRUNT 11", "DON'T SHOOT YOUR FRIENDS ON THIS LEVEL", "YOUR SHOTS NOW HURT OTHER PLAYERS",
     "...SHOT THE FOOD", "FIND THE HIDDEN POTION", "...SHOT THE POTION!", "REMEMBER, DON'T SHOOT FOOD",
     "SHOTS DO NOT HURT OTHER PLAYERS, YET", "...HAS EATEN ALL THE FOOD, LATELY", "BETTER LUCK NEXT TIME",
     "BETTER HURRY!", "TIME'S RUNNING OUT!", "TIME'S ON MY SIDE.", "CAN YOU MAKE IT?", "JUST KIDDING!", "FOOLED YOU!",
-    "LOOKS LIKE YOU LOSE", "DON'T SHOOT THE POTION!", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT",
-    "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT",
-    "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "VALKYRIE GRUNT", "KILL THIEF TO RECOVER STOLEN ITEM",
+    "LOOKS LIKE YOU LOSE", "DON'T SHOOT THE POTION!", "VALKYRIE GRUNT 3", "VALKYRIE GRUNT 4", "VALKYRIE GRUNT 5",
+    "VALKYRIE GRUNT 6", "VALKYRIE GRUNT 7", "VALKYRIE GRUNT 8", "VALKYRIE GRUNT 9", "VALKYRIE GRUNT 10", "VALKYRIE GRUNT 11",
+    "VALKYRIE GRUNT 12", "VALKYRIE GRUNT 13", "VALKYRIE GRUNT 14", "VALKYRIE GRUNT 15", "KILL THIEF TO RECOVER STOLEN ITEM",
     "SOME WALLS MAY BE DESTROYED", "TRAPS MAKE WALLS DISAPPEAR", "VALKYRIE DEATH CRY", "WIZARD DEATH CRY",
     "WARRIOR DEATH CRY", "ELF DEATH CRY", "RED WARRIOR", "RED VALKYRIE", "RED WIZARD", "RED ELF", "BLUE WARRIOR",
     "BLUE VALKYRIE", "BLUE WIZARD", "BLUE ELF", "YELLOW WARRIOR", "YELLOW VALKYRIE", "YELLOW WIZARD", "YELLOW ELF",
     "GREEN WARRIOR", "GREEN VALKYRIE", "GREEN WIZARD", "GREEN ELF", "SOME WALLS ARE INVISIBLE",
     "EXITS MAY MOVE AROUND", "...REFLECTIVE SHOTS", "...TEMPORARY TRANSPORTABILITY", "...TEMPORARY REPULSIVENESS",
     "...THIS TREASURE CHEST IS LOCKED", "...IS 'IT'", "...IS NOW 'IT'", "DRAGON (WAKES)"};
-static int g2t_num = 1;
 static void g2t_play(int n)
 {
     if (n >= 74) {
@@ -6994,54 +8652,208 @@ static void g2t_play(int n)
         if (getenv("G4VOICELOG")) fprintf(stderr, "sound test: effect %d (%u samples)\n", n, len);
     }
 }
-static void g2t_draw(M68K *c, int sel)                    /* rows 22 (number) and 23-24 (name, word-wrapped) */
+/* ONE LIST (user 2026-12-07: "combine the GI[V] and GII sound tests, labelling them appropriately"): every sound in
+   five groups -- GIV VOICES (the game's PCM row, 0-136), GIV EFFECTS (SE, 0-69), GIV MUSIC (BGM, 0-20), GII EFFECTS
+   (1-73) and GII VOICES (74-213; the arcade's service-mode numbers). Each shows its game + group, its own number and
+   its name (Gauntlet IV's names from the ROM's own lists 0x381CC / 0x3856A / 0x38682, as 0x243F8 prints them).
+   Left/right: the previous/next sound (on into the next group); up/down: the previous/next group; A or C plays;
+   B or Start returns. The GII groups only when g2_sfx.bin / g2_speech.bin is loaded. */
+enum { ST_G4PCM, ST_G4SE, ST_G4BGM, ST_G2FX, ST_G2VO, ST_GROUPS };
+static const int st_lo[ST_GROUPS] = {0, 0, 0, 1, 74}, st_hi[ST_GROUPS] = {136, 69, 20, 73, 213};
+static const char *const st_label[ST_GROUPS] = {"GIV VOICES", "GIV EFFECTS", "GIV MUSIC", "GII EFFECTS", "GII VOICES"};
+static int st_group, st_num;
+static int st_has(int g) { return g < ST_G2FX ? 1 : g == ST_G2FX ? g2_fxdata != NULL : g2_voice != NULL; }
+static const char *g2fx_name(int n)                      /* the arcade's effects as traced (CLAUDE.md "IDENTIFIED") */
 {
-    const char *nm = g2t_num >= 74 ? G2T_NAME[g2t_num - 74] : g2t_num == 58 ? "DRAGON'S HEAD IS STRUCK" : "";
-    char ln[2][26]; int k, len = (int)strlen(nm), cut = len;   /* 23 columns: the score panel covers the rest */
+    static const char *const cls[4] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF"};
+    static char b[40];
+    if (n >= 9 && n <= 12) { snprintf(b, sizeof b, "%s: SPAWN", cls[n - 9]); return b; }   /* (user 2026-12-07: 10 = "the Valkyrie spawn sound") */
+    if (n >= 14 && n <= 17) { snprintf(b, sizeof b, "EXIT: PLAYER %d", n - 13); return b; }
+    if (n >= 20 && n <= 23) { snprintf(b, sizeof b, "%s: DEATH JINGLE", cls[n - 20]); return b; }
+    if (n >= 24 && n <= 27) { snprintf(b, sizeof b, "HEARTBEAT: PLAYER %d", n - 23); return b; }
+    if (n >= 34 && n <= 37) { snprintf(b, sizeof b, "%s: COIN", cls[n - 34]); return b; }   /* (user 2026-12-07: coin and spawn
+                                                           were the wrong way round; per hero, order assumed W V Wz E) */
+    if (n >= 69 && n <= 72) { static const char *const sh[4] = {"WARRIOR", "WIZARD", "VALKYRIE", "ELF"};
+                              snprintf(b, sizeof b, "%s: SHOT", sh[n - 69]); return b; }
+    switch (n) {
+    case 13: return "FOOD";                 case 18: return "DOOR OPENS";        case 19: return "KEY";
+    case 28: return "MESSAGE CHIME";        case 29: return "MAGIC POTION";      case 30: return "MONSTER HITS";
+    case 31: return "GHOST HITS";           case 32: return "DEATH DRAINS / STUN TILE";
+    case 40: return "TELEPORTER";           /* (user 2026-12-07, by ear: 40, 46, 61-64) */
+    case 46: return "ELECTRIC FLOOR DAMAGE";
+    case 61: return "TREASURE ROOM MUSIC: 1 PLAYER"; case 62: return "TREASURE ROOM MUSIC: 2 PLAYERS";
+    case 63: return "TREASURE ROOM MUSIC: 3 PLAYERS"; case 64: return "TREASURE ROOM MUSIC: 4 PLAYERS";
+    case 38: return "TREASURE";             case 39: return "WALLS BECOME EXITS"; case 41: return "THIEF APPEARS";
+    case 42: return "CHEST OPENS";          case 43: return "MOVING WALLS";      case 44: return "SHOT REFLECTS";
+    case 45: return "MUGGER APPEARS";       case 49: return "EXIT MOVES";        case 53: return "BECOMES IT";
+    case 54: return "ACID";                 case 55: return "MONSTERS SLOWED";   case 56: return "SLOW WEARS OFF";
+    case 58: return "DRAGON'S HEAD IS STRUCK"; case 59: return "TITLE TUNE";     case 66: return "MAZE START TUNE";
+    case 67: return "CAN'T JOIN";           case 68: return "NO POTION";         case 73: return "LOBBER THROWS";
+    }
+    if (n <= 3 || (n >= 6 && n <= 8) || n == 33 || n == 47 || n == 57 || n == 60 || n == 65) return "SILENT";
+    return "";
+}
+/* The hero sounds named by the user's matching of the two games (2026-12-07; sound_compare/hero_sounds uses the same
+   names): the same name in GIV VOICES and GII VOICES is the same line. Sounds with no match keep their own names. */
+static const struct { int group, num; const char *name; } st_hero_names[] = {
+    {ST_G4PCM, 2, "WARRIOR: EAT 1"}, {ST_G2VO, 130, "WARRIOR: EAT 1"},
+    {ST_G4PCM, 3, "WARRIOR: EAT 2"}, {ST_G2VO, 136, "WARRIOR: EAT 2"},
+    {ST_G4PCM, 4, "WARRIOR: UGH!"}, {ST_G2VO, 129, "WARRIOR: UGH!"},
+    {ST_G4PCM, 5, "WARRIOR: OH!"}, {ST_G2VO, 131, "WARRIOR: OH!"},
+    {ST_G4PCM, 6, "WARRIOR: OOH!"}, {ST_G2VO, 132, "WARRIOR: OOH!"},
+    {ST_G4PCM, 7, "WARRIOR: OOF!"}, {ST_G2VO, 133, "WARRIOR: OOF!"},
+    {ST_G4PCM, 8, "WARRIOR: UH'HUH"}, {ST_G2VO, 134, "WARRIOR: UH'HUH"},
+    {ST_G4PCM, 9, "WARRIOR: DEEP PAIN"}, {ST_G2VO, 135, "WARRIOR: DEEP PAIN"},
+    {ST_G4PCM, 0, "WARRIOR: DEATH CRY"}, {ST_G2VO, 187, "WARRIOR: DEATH CRY"},
+    {ST_G4PCM, 12, "VALKYRIE: EAT 1"}, {ST_G2VO, 138, "VALKYRIE: EAT 1"},
+    {ST_G4PCM, 13, "VALKYRIE: EAT 2"}, {ST_G2VO, 169, "VALKYRIE: EAT 2"},
+    {ST_G4PCM, 14, "VALKYRIE: OH!"}, {ST_G2VO, 137, "VALKYRIE: OH!"},
+    {ST_G4PCM, 15, "VALKYRIE: OWW!"}, {ST_G2VO, 170, "VALKYRIE: OWW!"},
+    {ST_G4PCM, 16, "VALKYRIE: OUCH!"}, {ST_G2VO, 171, "VALKYRIE: OUCH!"},
+    {ST_G4PCM, 17, "VALKYRIE: UH!"}, {ST_G2VO, 172, "VALKYRIE: UH!"},
+    {ST_G4PCM, 18, "VALKYRIE: OOH!"}, {ST_G2VO, 173, "VALKYRIE: OOH!"},
+    {ST_G4PCM, 19, "VALKYRIE: OOH! HEAVIER"}, {ST_G2VO, 174, "VALKYRIE: OOH! HEAVIER"},
+    {ST_G4PCM, 20, "VALKYRIE: OW!"}, {ST_G2VO, 175, "VALKYRIE: OW!"},
+    {ST_G4PCM, 21, "VALKYRIE: YOWL!"}, {ST_G2VO, 176, "VALKYRIE: YOWL!"},
+    {ST_G4PCM, 22, "VALKYRIE: AHH!"}, {ST_G2VO, 177, "VALKYRIE: AHH!"},
+    {ST_G4PCM, 23, "VALKYRIE: OHHH!"}, {ST_G2VO, 178, "VALKYRIE: OHHH!"},
+    {ST_G4PCM, 24, "VALKYRIE: OOOH!!"}, {ST_G2VO, 179, "VALKYRIE: OOOH!!"},
+    {ST_G4PCM, 25, "VALKYRIE: AAHH!! DEEP PAIN"}, {ST_G2VO, 180, "VALKYRIE: AAHH!! DEEP PAIN"},
+    {ST_G4PCM, 10, "VALKYRIE: DEATH CRY"}, {ST_G2VO, 185, "VALKYRIE: DEATH CRY"},
+    {ST_G4PCM, 28, "WIZARD: EAT 1"}, {ST_G2VO, 105, "WIZARD: EAT 1"},
+    {ST_G4PCM, 29, "WIZARD: EAT 2"}, {ST_G2VO, 113, "WIZARD: EAT 2"},
+    {ST_G4PCM, 30, "WIZARD: UNGH!"}, {ST_G2VO, 106, "WIZARD: UNGH!"},
+    {ST_G4PCM, 31, "WIZARD: UUMPH!"}, {ST_G2VO, 107, "WIZARD: UUMPH!"},
+    {ST_G4PCM, 32, "WIZARD: UGH!"}, {ST_G2VO, 108, "WIZARD: UGH!"},
+    {ST_G4PCM, 33, "WIZARD: OOH!"}, {ST_G2VO, 109, "WIZARD: OOH!"},
+    {ST_G4PCM, 34, "WIZARD: OW!"}, {ST_G2VO, 110, "WIZARD: OW!"},
+    {ST_G4PCM, 35, "WIZARD: AHH!"}, {ST_G2VO, 111, "WIZARD: AHH!"},
+    {ST_G4PCM, 36, "WIZARD: SPEAKING PAIN 1"}, {ST_G2VO, 112, "WIZARD: SPEAKING PAIN 1"},
+    {ST_G4PCM, 37, "WIZARD: SPEAKING PAIN 2"}, {ST_G2VO, 114, "WIZARD: SPEAKING PAIN 2"},
+    {ST_G4PCM, 38, "WIZARD: SPEAKING PAIN 3"}, {ST_G2VO, 115, "WIZARD: SPEAKING PAIN 3"},
+    {ST_G4PCM, 39, "WIZARD: SPEAKING PAIN 4"}, {ST_G2VO, 116, "WIZARD: SPEAKING PAIN 4"},
+    {ST_G4PCM, 40, "WIZARD: UNGH! HEAVIER"}, {ST_G2VO, 117, "WIZARD: UNGH! HEAVIER"},
+    {ST_G4PCM, 27, "WIZARD: DEATH CRY"}, {ST_G2VO, 186, "WIZARD: DEATH CRY"},
+    {ST_G4PCM, 47, "ELF: EAT 1"}, {ST_G2VO, 118, "ELF: EAT 1"},
+    {ST_G4PCM, 48, "ELF: EAT 2"}, {ST_G2VO, 119, "ELF: EAT 2"},
+    {ST_G4PCM, 49, "ELF: AH! 1"}, {ST_G2VO, 120, "ELF: AH! 1"},
+    {ST_G4PCM, 50, "ELF: OOH!"}, {ST_G2VO, 121, "ELF: OOH!"},
+    {ST_G4PCM, 51, "ELF: OOH! HEAVIER"}, {ST_G2VO, 122, "ELF: OOH! HEAVIER"},
+    {ST_G4PCM, 52, "ELF: AAH!"}, {ST_G2VO, 123, "ELF: AAH!"},
+    {ST_G4PCM, 53, "ELF: AH! 2"}, {ST_G2VO, 124, "ELF: AH! 2"},
+    {ST_G4PCM, 54, "ELF: OOF!"}, {ST_G2VO, 125, "ELF: OOF!"},
+    {ST_G4PCM, 55, "ELF: OWW!"}, {ST_G2VO, 126, "ELF: OWW!"},
+    {ST_G4PCM, 56, "ELF: YOWL!"}, {ST_G2VO, 127, "ELF: YOWL!"},
+    {ST_G4PCM, 57, "ELF: DEEP PAIN"}, {ST_G2VO, 128, "ELF: DEEP PAIN"},
+    {ST_G4PCM, 46, "ELF: DEATH CRY"}, {ST_G2VO, 188, "ELF: DEATH CRY"},
+};
+static void st_name(char *out, size_t sz)                /* the sound's name, as the game prints it */
+{
+    out[0] = 0;
+    {   unsigned k;
+        for (k = 0; k < sizeof st_hero_names / sizeof st_hero_names[0]; k++)
+            if (st_hero_names[k].group == st_group && st_hero_names[k].num == st_num) { snprintf(out, sz, "%s", st_hero_names[k].name); return; } }
+    if (st_group == ST_G4PCM) {                          /* a list of parts: word count-1, then word offsets */
+        uint32_t rec = 0x0381CC + rd16(0x0381CC + 2u * (uint32_t)st_num); int k, n = rd16(rec) + 1;
+        for (k = 0; k < n && k < 4; k++) {
+            uint32_t a = rec + rd16(rec + 2 + 2u * (uint32_t)k); size_t l = strlen(out);
+            if (l && l + 1 < sz) { out[l++] = ' '; out[l] = 0; }
+            while (rd8(a) && l + 1 < sz) out[l++] = (char)rd8(a++);
+            out[l] = 0;
+        }
+    } else if (st_group == ST_G4SE || st_group == ST_G4BGM) {
+        uint32_t a = rd32((st_group == ST_G4SE ? 0x03856A : 0x038682) + 4u * (uint32_t)st_num); size_t l = 0;
+        while (rd8(a) && l + 1 < sz) out[l++] = (char)rd8(a++);
+        out[l] = 0;
+    } else snprintf(out, sz, "%s", st_group == ST_G2VO ? G2T_NAME[st_num - 74] : g2fx_name(st_num));
+}
+static void st_put(int k, const char *t)                 /* a 23-column line into buffer k */
+{
+    int i; for (i = 0; i < 23; i++) wr8(g2t_line[k] + (uint32_t)i, (uint8_t)(*t ? *t++ : ' '));
+    wr8(g2t_line[k] + 23, 0);
+}
+static void st_text(M68K *c, int k, int pal, int col, int row)
+{
+    SETW(c->d[1], pal); SETW(c->d[2], col); SETW(c->d[3], row); c->a[1] = g2t_line[k]; JSR(c, 0x0FD020, 0x01D0F2);
+}
+static void st_draw(M68K *c)
+{
+    char nm[80], ln[2][26]; int len, cut;
+    st_name(nm, sizeof nm);
+    len = (int)strlen(nm); cut = len;
     if (len > 23) { for (cut = 23; cut > 0 && nm[cut] != ' '; cut--) ; if (!cut) cut = 23; }
-    snprintf(ln[0], sizeof ln[0], "%-23.*s", cut, nm);
-    snprintf(ln[1], sizeof ln[1], "%-23s", cut < len ? nm + cut + (nm[cut] == ' ') : "");
-    for (k = 0; k < 2; k++) { int i; for (i = 0; i < 26; i++) wr8(g2t_line[k] + (uint32_t)i, (uint8_t)ln[k][i]); }
-    SETW(c->d[1], sel ? 1 : 2);
-    SETW(c->d[2], 3); SETW(c->d[3], 22); c->a[1] = g2t_str_lbl; JSR(c, 0x0FD020, 0x01D0F2);
-    SETW(c->d[2], 10); c->a[1] = g2t_str_no; JSR(c, 0x0FD020, 0x01D0F2);
-    c->d[0] = (uint32_t)g2t_num; SETW(c->d[4], 3); SETW(c->d[2], 15); JSR(c, 0x0FD020, 0x01CF70);   /* 3 digits */
-    SETW(c->d[2], 4); SETW(c->d[3], 23); c->a[1] = g2t_line[0]; JSR(c, 0x0FD020, 0x01D0F2);
-    SETW(c->d[3], 24); c->a[1] = g2t_line[1]; JSR(c, 0x0FD020, 0x01D0F2);
+    snprintf(ln[0], sizeof ln[0], "%.*s", cut, nm);
+    snprintf(ln[1], sizeof ln[1], "%s", cut < len ? nm + cut + (nm[cut] == ' ') : "");
+    st_put(7, ""); st_text(c, 7, 2, 3, 13); st_text(c, 7, 2, 3, 19);   /* (the screen's own PCM / SE / BGM labels) */
+    st_put(0, st_label[st_group]); st_text(c, 0, 1, 3, 7);
+    st_put(1, "No."); st_text(c, 1, 2, 3, 9);
+    c->d[0] = (uint32_t)st_num; SETW(c->d[1], 2); SETW(c->d[4], 3); SETW(c->d[2], 9); SETW(c->d[3], 9); JSR(c, 0x0FD020, 0x01CF70);
+    st_put(2, ln[0]); st_text(c, 2, 1, 3, 11);
+    st_put(3, ln[1]); st_text(c, 3, 1, 3, 12);
+    st_put(4, "LEFT/RIGHT: SOUND"); st_text(c, 4, 2, 4, 15);
+    st_put(5, "UP/DOWN: GROUP"); st_text(c, 5, 2, 4, 17);
+    st_put(6, "A OR C: PLAY"); st_text(c, 6, 2, 4, 19);
+}
+static void st_step(int d)                               /* the next/previous sound, across the groups */
+{
+    int g = st_group, n = st_num + d, k;
+    for (k = 0; k < 2 * ST_GROUPS; k++) {
+        if (n > st_hi[g]) { g = (g + 1) % ST_GROUPS; n = st_lo[g]; }
+        else if (n < st_lo[g]) { g = (g + ST_GROUPS - 1) % ST_GROUPS; n = st_hi[g]; }
+        if (st_has(g)) break;
+        n = d > 0 ? st_hi[g] + 1 : st_lo[g] - 1;
+    }
+    st_group = g; st_num = n;
+}
+static void st_group_step(int d)
+{
+    int g = st_group, k;
+    for (k = 0; k < ST_GROUPS; k++) { g = (g + ST_GROUPS + d) % ST_GROUPS; if (st_has(g)) break; }
+    st_group = g; st_num = st_lo[g];
 }
 static void (*orig_sound_test)(M68K *);
-static void sound_test(M68K *c)                           /* 0x242CC, with the fourth row */
+static void sound_test(M68K *c)                           /* 0x242CC, Gauntlet IV's Sound Test screen: the one list */
 {
-    M68K keep = *c; int row = 0, redraw = 1;
-    static const uint32_t var[3] = {0xFFE830, 0xFFE832, 0xFFE834}, play[3] = {0x01F5E8, 0x01F616, 0x01F664};
-    if (W(c->d[4]) || (!g2_fxdata && !g2_voice)) { orig_sound_test(c); return; }
-    if (getenv("G4G2TEST")) g2t_num = atoi(getenv("G4G2TEST"));   /* test aid: the starting number */
+    M68K keep = *c; int redraw = 1;
+    if (W(c->d[4])) { orig_sound_test(c); return; }
+    if (getenv("G4G2TEST")) { int n = atoi(getenv("G4G2TEST")); st_group = n >= 74 ? ST_G2VO : ST_G2FX; st_num = n; }   /* test aid */
+    if (getenv("G4STGROUP")) { st_group = atoi(getenv("G4STGROUP")) % ST_GROUPS; st_num = st_lo[st_group]; }   /* test aid */
+    if (!st_has(st_group)) { st_group = ST_G4PCM; st_num = 0; }
     c->a[7] -= 4; wr32(c->a[7], rd8(0xFFE791) ? 0x03990E : 0x0396FA); JSR(c, 0x0FD020, 0x01CCFA); c->a[7] += 4;
+    if (getenv("G4STDUMP")) {                            /* test aid (hero-sound extraction, user 2026-12-07): every GIV
+                                                           voice (PCM) in turn, G4STDUMP frames apart, logged, for --wav */
+        int k, f, gap = atoi(getenv("G4STDUMP")); if (gap < 30) gap = 180;
+        for (k = st_lo[ST_G4PCM]; k <= st_hi[ST_G4PCM]; k++) {
+            char nm[80]; st_group = ST_G4PCM; st_num = k; st_name(nm, sizeof nm);
+            fprintf(stderr, "STDUMP f%ld pcm %d %s\n", cur_frame, k, nm);
+            wr8(0xFFE82A, 0xFF); SETW(c->d[1], k); JSR(c, 0x0FD020, 0x01F5E8);
+            for (f = 0; f < gap; f++) JSR(c, 0x0FD020, 0x020496);
+        }
+        fprintf(stderr, "STDUMP f%ld end\n", cur_frame);
+    }
     for (;;) {
         int d0;
-        if (redraw) {
-            c->a[4] = 0x0381CC; c->a[5] = 0x03856A; c->a[6] = 0x038682; SETW(c->d[5], row < 3 ? 4 * row : 12);
-            JSR(c, 0x0FD020, 0x0243F8);
-            g2t_draw(c, row == 3); redraw = 0;
-        }
+        if (redraw) { st_draw(c); redraw = 0; }
         JSR(c, 0x0FD020, 0x024792); d0 = (int)(c->d[0] & 0xFF);
-        if (!(d0 & 0x01)) { if (row > 0) { row--; redraw = 1; } }
-        else if (!(d0 & 0x02)) { if (row < 3) { row++; redraw = 1; } }
-        else if (!(d0 & 0x04)) {
-            if (row == 3) { if (g2t_num > 1) { g2t_num--; redraw = 1; } }
-            else if ((int16_t)rd16(var[row]) > 0) { wr16(var[row], (uint16_t)(rd16(var[row]) - 1)); redraw = 1; }
-        } else if (!(d0 & 0x08)) {
-            static const int top[3] = {136, 69, 20};
-            if (row == 3) { if (g2t_num < 213) { g2t_num++; redraw = 1; } }
-            else if ((int16_t)rd16(var[row]) < top[row]) { wr16(var[row], (uint16_t)(rd16(var[row]) + 1)); redraw = 1; }
-        } else if (!(d0 & 0x80) || !(d0 & 0x20)) break;          /* Start or B: back to the Options */
+        if (!(d0 & 0x01)) { st_group_step(-1); redraw = 1; }
+        else if (!(d0 & 0x02)) { st_group_step(+1); redraw = 1; }
+        else if (!(d0 & 0x04)) { st_step(-1); redraw = 1; }
+        else if (!(d0 & 0x08)) { st_step(+1); redraw = 1; }
+        else if (!(d0 & 0x80) || !(d0 & 0x20)) break;          /* Start or B: back to the Options */
         else if (~d0 & 0x50) {                                     /* A or C: play */
-            if (row == 3) g2t_play(g2t_num);
-            else { wr8(0xFFE82A, 0xFF); SETW(c->d[1], rd16(var[row])); JSR(c, 0x0FD020, play[row]); }
+            static const uint32_t play[3] = {0x01F5E8, 0x01F616, 0x01F664};
+            if (st_group >= ST_G2FX) g2t_play(st_num);
+            else {                                                 /* (Gauntlet IV's own: no Gauntlet II swaps) */
+                int g2 = level_set_g2, g3 = level_set_g3, mx = level_mix;
+                level_set_g2 = level_set_g3 = level_mix = 0;
+                wr8(0xFFE82A, 0xFF); SETW(c->d[1], st_num); JSR(c, 0x0FD020, play[st_group]);
+                level_set_g2 = g2; level_set_g3 = g3; level_mix = mx;
+            }
+            if (getenv("G4VOICELOG")) fprintf(stderr, "sound test: %s %d\n", st_label[st_group], st_num);
         }
         JSR(c, 0x0FD020, 0x020496);                                /* a frame */
     }
-    audio_voice_stop();
+    audio_voice_stop(); audio_sfx_stop();
     JSR(c, 0x0FD020, 0x01F694);
     SETW(c->d[1], 0x32); JSR(c, 0x0FD020, 0x01F616);
     c->a[7] -= 4; wr32(c->a[7], rd8(0xFFE791) ? 0x039852 : 0x03963E); JSR(c, 0x0FD020, 0x01CCFA); c->a[7] += 4;
@@ -7078,8 +8890,19 @@ int mods_override(uint32_t addr, void (**fn)(M68K *))
     case FN_LEVEL_DRAW:   *fn = level_draw; return 1;
     case FN_ULT_CHANGE:   *fn = ult_change; return 1;
     case FN_ULT_DRAW:     *fn = ult_draw; return 1;
+    case FN_G3MUS_CHANGE: *fn = g3mus_change; return 1;
+    case FN_G3MUS_DRAW:   *fn = g3mus_draw; return 1;
     case FN_HERO_TEST:    *fn = hero_test; return 1;
     case FN_SCREEN_TEST:  *fn = screen_test_item; return 1;
+    case FN_STATS:        *fn = stats_item; return 1;
+    case FN_RESET_CHANGE: *fn = reset_hs_change; return 1;
+    case FN_RESET_CHANGE2: *fn = reset_opt_change; return 1;
+    case FN_RESET_DRAW:   *fn = reset_hs_draw; return 1;
+    case FN_RESET_DRAW2:  *fn = reset_opt_draw; return 1;
+    case 0x0133DA:        if (*fn != pad_read) { orig_pad_read = *fn; *fn = pad_read; } return 1;
+    case 0x012986:        if (*fn != pw_make_q) { orig_pw_make_q = *fn; *fn = pw_make_q; } return 1;
+    case 0x0183E6:        if (*fn != pw_make_r) { orig_pw_make_r = *fn; *fn = pw_make_r; } return 1;
+    case 0x000EA2:        if (*fn != hiscore_init) { orig_hiscore_init = *fn; *fn = hiscore_init; } return 1;
     case 0x011680:        if (*fn != q_stats) { orig_q_stats = *fn; *fn = q_stats; } return 1;
     case 0x0244DE:        *fn = item_list; return 1;
     case 0x0242CC:        if (*fn != sound_test) { orig_sound_test = *fn; *fn = sound_test; } return 1;
@@ -7098,6 +8921,7 @@ int mods_override(uint32_t addr, void (**fn)(M68K *))
     case 0x003D9A:        if (*fn != play_tick) { orig_play_tick = *fn; *fn = play_tick; } return 1;
     case 0x0067BE:        if (*fn != player_tiles) { orig_player_tiles = *fn; *fn = player_tiles; } return 1;
     case 0x006D92:        if (*fn != transporter) { orig_transporter = *fn; *fn = transporter; } return 1;
+    case 0x006E98:        if (*fn != nes_tp_tick) { orig_tp_tick = *fn; *fn = nes_tp_tick; } return 1;
     case 0x006BFE:        if (*fn != exit_touch) { orig_exit = *fn; *fn = exit_touch; } return 1;
     case 0x008FF0:        if (*fn != shot_objects) { orig_shot_objects = *fn; *fn = shot_objects; } return 1;
     case 0x00671A:        if (*fn != door_touch) { orig_door = *fn; *fn = door_touch; } return 1;
@@ -7123,6 +8947,8 @@ int mods_override(uint32_t addr, void (**fn)(M68K *))
     case 0x00AA82:        if (*fn != generator) { orig_generator = *fn; *fn = generator; } return 1;
     case 0x01D6D8:        if (*fn != active_list) { orig_active_list = *fn; *fn = active_list; } return 1;
     case 0x005C0A:        if (*fn != hero_run) { orig_hero_run = *fn; *fn = hero_run; } return 1;
+    case 0x003EB8:        if (*fn != camera) { orig_camera = *fn; *fn = camera; } return 1;
+    case 0x004E3C:        if (*fn != magic) { orig_magic = *fn; *fn = magic; } return 1;
     case 0x01BA06:        if (*fn != sprite_build) { orig_sprite_build = *fn; *fn = sprite_build; } return 1;
     case 0x001C6E:        if (*fn != quest_tally) { orig_quest_tally = *fn; *fn = quest_tally; } return 1;
     case 0x01F2F0:        if (*fn != coin_start) { orig_coin_start = *fn; *fn = coin_start; } return 1;
@@ -7134,8 +8960,13 @@ int mods_override(uint32_t addr, void (**fn)(M68K *))
     case 0x02369A:        if (*fn != attract_clear) { orig_attract_clear = *fn; *fn = attract_clear; } return 1;
     case 0x0237A6:        if (*fn != arcade_screen) { orig_arcade_screen = *fn; *fn = arcade_screen; } return 1;
     case 0x001A0E:        if (*fn != quest_from_hub) { orig_quest_from_hub = *fn; *fn = quest_from_hub; } return 1;
+    case 0x006CFA:        if (*fn != hub_exit) { orig_hub_exit = *fn; *fn = hub_exit; } return 1;
     case 0x002266:        if (*fn != hero_place) { orig_hero_place = *fn; *fn = hero_place; } return 1;
     case 0x01EB1E:        if (*fn != dragon_pal) { orig_dragon_pal = *fn; *fn = dragon_pal; } return 1;
+    case 0x013166:        if (*fn != floor_mem_build) { orig_floor_mem_build = *fn; *fn = floor_mem_build; } return 1;
+    case 0x013302:        if (*fn != floor_mem_may) { orig_floor_mem_may = *fn; *fn = floor_mem_may; } return 1;
+    case 0x013130:        if (*fn != floor_mem_set) { orig_floor_mem_set = *fn; *fn = floor_mem_set; } return 1;
+    case 0x011E96:        if (*fn != tower_pw) { orig_tower_pw = *fn; *fn = tower_pw; } return 1;
     case 0x019122:        if (*fn != level_decode) { orig_level_decode = *fn; *fn = level_decode; } return 1;
     case 0x001B2E:        if (*fn != quest_from_stage) { orig_quest_from_stage = *fn; *fn = quest_from_stage; } return 1;
     case 0x011A04:        if (*fn != quest_screen) { orig_quest_screen = *fn; *fn = quest_screen; } return 1;
@@ -7146,6 +8977,8 @@ int mods_override(uint32_t addr, void (**fn)(M68K *))
     case 0x012366:        if (*fn != pw_back) { orig_pw_back = *fn; *fn = pw_back; } return 1;
     case 0x011E00:        if (*fn != pw_question) { orig_pw_question = *fn; *fn = pw_question; } return 1;
     case 0x01217A:        if (*fn != name_back) { orig_name_back = *fn; *fn = name_back; } return 1;
+    case 0x01D200:        if (*fn != hint_box) { orig_hint_box = *fn; *fn = hint_box; } return 1;
+    case 0x017E70:        if (*fn != name_back_r) { orig_name_back_r = *fn; *fn = name_back_r; } return 1;
     case 0x0102B2:        if (*fn != camp) { orig_camp = *fn; *fn = camp; } return 1;
     case 0x010D18:        if (*fn != camp_draw) { orig_camp_draw = *fn; *fn = camp_draw; } return 1;
     case 0x010CEA:        if (*fn != camp_tick) { orig_camp_tick = *fn; *fn = camp_tick; } return 1;

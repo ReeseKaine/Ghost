@@ -19,7 +19,40 @@ Put your ROM in this folder and name it:
 
   gauntlet4.bin
 
-All the launchers (.bat files) use gauntlet4.bin when it is here.
+The launcher (double-click ghost.exe) uses gauntlet4.bin when it is here.
+
+WHAT'S NEW IN 0.2.2:
+  - GAUNTLET III, start to finish: the Vault's Gold Dragon, the Orb chamber, Morack's
+    second form, the epilogue and both endings; no tower password screen; 3-digit room
+    numbers; transporters show the teleport sparkle and land where the NES game puts
+    you; Vault rooms are no longer empty after the other Labyrinths; new shop item
+    UNLOCKED CHESTS (Quest -> GAUNTLET III: open chests without keys).
+  - Quest -> Options -> GIII Music: the NES Gauntlet tunes in GAUNTLET III's Labyrinths.
+  - MUSIC SETS: several soundtracks side by side, each in its own folder inside "music";
+    choose one in the launcher (Audio), the pause menu or the Quest CAMP screen (see
+    "Your own music").
+  - LOAD SAVEGAME: the Quest and Record menus list your saved passwords (hero picture,
+    name, date); left twice deletes one. Options and high scores are remembered
+    (options.cfg); OPTIONS has Reset High Scores and Restore Default Options.
+  - OPTIONS on MODE SELECT now holds the shared settings; each mode keeps its own.
+    New: Statistics, the Hero/Monster Test (for graphics packs) and one Sound Test with
+    every Gauntlet 4 and Gauntlet II sound, named.
+  - Gauntlet II: the real Gauntlet II walls, the hidden potion, more of the arcade's
+    voice lines and sound effects (dragon, pickups, doors, robber laughs).
+  - Shop: COIN MULTIPLIER (x2 .. x8 health per coin) replaces START HP; the zoom costs
+    more.
+  - Launcher: everything the old .bat files did is inside it now (Controls: Players on
+    this PC, Pads in background; Audio: Sound buffer, Music set; Tools: Online delay, Log
+    music tracks, Save tiles for packs, Log frame times, Music to WAV files).
+  - Gamepads keep working when the game window is not in front (Controls -> Pads in
+    background).
+  - Fixes: zoom stays out for every talk box, CAMP, the dragons' deaths and the Orb
+    chamber, with no stray letters; the super sorcerer's tint no longer colours the
+    monsters around it; after CAMP -> Exit to Menu, Load Savegame shows the list again;
+    the merchant no longer opens the save list; HD pack hero and monster pictures;
+    secret rooms with two players; music volume 0 can be turned back up in game; a
+    full-zoom slowdown in big GAUNTLET III rooms.
+  - Online: 0.2.2 only plays with 0.2.2 (everyone needs the new ghost.exe).
 
 WHAT'S NEW IN 0.2.1 (fixes from a long playtest):
   - The map shown is named in small grey letters in the panel's bottom-right corner, e.g.
@@ -50,6 +83,16 @@ resolution (with a graphics pack, its HD letters), and the space it frees shows 
 the maze -- for everyone, no shop purchase needed; a bought zoom or widescreen adds to it.
 Online, the host's choice applies to everyone (it changes which monsters are awake).
 
+PLAYER CAMERAS (new): in the launcher, Video -> Player cameras -> one per hero. With two
+or more heroes in play, each hero gets a view of their own and the heroes may split up
+anywhere in the maze (the whole maze stays awake, so monsters near every hero keep moving).
+On one computer the screen splits: two heroes side by side, or one above the other when the
+play area is narrower than tall (classic panel, no zoom); three or four heroes in quarters.
+Online, each computer shows only its own player's hero, full size. Magic (a potion) only
+reaches the monsters in the view of the hero who used it. With one hero left, the shared view returns.
+Arcade, Quest and Record; not on boss floors. Online, the host's choice applies to everyone.
+Online version 12: everyone needs this ghost.exe.
+
 GRAPHICS PACKS (new): replacement pictures for the game's graphics, at any resolution.
 Choose one in the launcher: Video -> Graphics pack. A pack is a folder inside "packs" next
 to ghost.exe, for example packs\MyPack\, with
@@ -69,6 +112,12 @@ to ghost.exe, for example packs\MyPack\, with
                        up-down), 104/105 red, 106/107 switched off, 108 the dragon's
                        fireball (32x32), 110-114 amulets (in the order of the level file's
                        extras 5-9), 115 the EXIT TO 6 square.
+                       180-185: the Gauntlet II maze walls (wall styles 0-5), each a
+                       sheet of the style's small wall pieces, 128 wide (x scale); in a
+                       "colours = palette" pack they hold colour numbers and take each
+                       maze's own wall colours. A pack without them gets the game's
+                       walls enlarged smoothly (as the Upscaled pack does), in the maze's
+                       colours. Save tiles for packs (launcher, Tools) saves the walls you see.
   g2pic_NN_F.png       frame F (0, 1, 2 ...) of picture NN: give frames and the picture is
                        animated, a new frame every "frame_ticks" game frames (a line
                        "frame_ticks = 8" in pack.txt; 8 if left out). Any picture or shape
@@ -86,7 +135,7 @@ to ghost.exe, for example packs\MyPack\, with
   Colours: a replaced picture keeps the colours you drew, but follows the game when it dims,
   flashes or pulses a colour; a replaced hero takes its player's colour (red/blue/yellow/
   green) on its own colour parts; super sorcerers get their maroon tint.
-  Making one: double-click dump_tiles.bat and play; every tile, sprite tile and Gauntlet II
+  Making one: in the launcher, Tools -> Save tiles for packs: on, then Play; every tile, sprite tile and Gauntlet II
   picture shown is saved once into tiles_dump with its correct name (original size, as the
   game draws it), and so is each Gauntlet II attract screen that stays still for half a
   second (leave the game at the title to see them). Copy the ones you want into your pack's folder, redraw them at your scale,
@@ -110,14 +159,30 @@ to ghost.exe, for example packs\MyPack\, with
   colours). Gauntlet 4's new pictures (and the Gauntlet II mazes' own floors) stay as they are.
   Anything the XBLA cannot cover comes from the upscaled pack (its pictures.bin is copied
   into packs\xbla_hd), and the text uses the XBLA's own HD letters where Gauntlet 4's match.
+  The heroes: every frame of every hero takes the HD drawing of ITS OWN arcade frame (the
+  game knows which frame it shows), so the pieces join up -- no more black squares, holes
+  or stray pixels -- and they take the player's colour all over. The Valkyrie's and Wizard's
+  skin uses the Warrior's and Elf's skin colour. (make_hd_pack.py does this with
+  hero_frames.py; packs made before 2026-12-06 need making again.)
+  The monsters (ghost, grunt, demon, sorcerer, lobber, Death, thief) get the same per-frame
+  pictures (monster_frames.py, 2026-12-07): no more black squares or loose pixels on the
+  ghosts and the thief, the grunt's dark hood keeps its outline, the sorcerer's head is
+  whole, and Death has its outline all the way round.
   Choose it in the launcher: Video -> Graphics pack -> xbla_hd. It is made from your own
   copies: never share or upload it.
 
-TESTING A PACK: HERO TEST. Choose OPTIONS on the MODE SELECT screen, then Hero Test, to
-see the four heroes in all four player colours, with the graphics pack you chose: up/down
-picks the hero, left/right turns them through the 8 facings, A or C steps through WALK,
-SHOOT, FIGHT and SPIN, B or Start goes back. A quick way to check a custom pack's hero
-pictures -- every frame, every facing, every colour -- without playing a level.
+TESTING A PACK: HERO/MONSTER TEST. Choose OPTIONS on the MODE SELECT screen, then
+Hero/Monster Test, to see the pictures with the graphics pack you chose. Up/down picks
+what to show: the four heroes (in all four player colours), then the ghost, grunt, demon,
+sorcerer, lobber, Death and the thief (each at its 3 strength levels, LEVEL 1-3), the
+generators and the items. Left/right turns a hero or monster through the 8 facings (for
+items: the next page of three), A or C steps through its actions (heroes: WALK, SHOOT,
+FIGHT, SPIN; monsters: WALK, FIGHT, and FIRE or THROW where they have them), B or Start
+goes back. (SHOOT and FIGHT were the wrong way round before 2026-12-06.)
+Generators are shaded by level (new, in play too): level 1 darkest, level 3 at full
+brightness. Gauntlet 4 draws all three levels in the same colours. A quick way to
+check a custom pack's pictures -- every frame, every facing, every colour -- without
+playing a level.
 
 ONLINE FROM INSIDE THE GAME (new): after the title, SELECT PLAY offers LOCAL GAME (the usual
 MODE SELECT) or ONLINE: HOST GAME or JOIN GAME.
@@ -131,7 +196,6 @@ MODE SELECT) or ONLINE: HOST GAME or JOIN GAME.
   When the host starts, every copy restarts once by itself (the window closes and reopens),
   connects, skips the title and lands in MODE SELECT. In the menus only the host's controller
   moves the cursor; everyone plays their own hero in the game.
-  (host.bat / join.bat still start an online game directly, as before.)
 
 THE LAUNCHER (new): just double-click ghost.exe. A start-up screen opens:
   Play / Video / Audio / ROM folder (pick the folder with your ROMs -- any file names: they
@@ -159,8 +223,7 @@ The pause menu has the same three volumes (left/right); both places share them.
 Below it shows what it found: the Gauntlet 4 ROM, the arcade Gauntlet and Gauntlet II
 zips, and which
 data files are ready. Keys: up/down choose, left/right change, Enter (or A on a gamepad)
-starts, Esc (or B) quits. Its settings are kept in launcher.cfg in this folder. The .bat
-files still work as before.
+starts, Esc (or B) quits. Its settings are kept in launcher.cfg in this folder.
 
 ARCADE ZIPS: use a NON-MERGED MAME set. gauntlet.zip (Gauntlet) and gaunt2.zip
 (Gauntlet II) must each hold all of their own files. In a merged set, Gauntlet II's files
@@ -200,13 +263,11 @@ same version: the host refuses a player whose ROM is different.
 2. PLAYING ON YOUR OWN COMPUTER
 -------------------------------
 
-Double-click one of these:
-
-  play.bat     normal game (controller ports 1 and 2)
-  play4.bat    with the Sega Team Player adapter connected (players 1-4 on one computer)
+Double-click ghost.exe and choose Play (players 1 and 2). For three or four players on
+one computer, first set Controls -> Players on this PC to 4: the game then plugs in the
+Sega Team Player adapter (players 1-4).
 
 A console window opens beside the game; it shows messages (gamepads connecting, errors).
-It stays open after you quit so you can read it. Press a key to close it.
 
 Esc or closing the game window quits.
 
@@ -237,12 +298,22 @@ Gamepads (Xbox, PlayStation, Switch Pro and most others):
   Start / Options                  Start
 
 Gamepads can be plugged in before or while playing. The first one connected is player 1,
-the second player 2, and so on (players 3 and 4 only with play4.bat). Unplugging one frees
+the second player 2, and so on (players 3 and 4 only with Players on this PC = 4, or online). Unplugging one frees
 its slot; the next gamepad plugged in takes it. Until a second player exists (a second
 gamepad, or the keyboard's player 2 keys used once), the game is told nothing is plugged
 into port 2, so player 1 can choose any hero, the Valkyrie included.
 
 The launcher's "Controls" page shows these keys too.
+
+Gamepads keep working when the game window is not in front (for example while you use
+another window, or with two copies of the game open). To turn that off, set Controls ->
+Pads in background to "off": then gamepads only work while the game window is in front.
+The keyboard always needs the game window in front.
+
+If the game seems to run slower than it should, or the sound skips: in the launcher set
+Tools -> Log frame times to on, then Play. The game writes frame_log.txt next to it: one
+line every 2 seconds with the frame rate (full speed is 59.9) and where the time went.
+It is for this one game only; the switch turns itself off again.
 
 In the game: on the level screen press Start to join, then C to begin (the screen shows
 "PUSH START" / "PUSH C-BTN"). To play another hero, move the d-pad up/down BEFORE pressing
@@ -276,6 +347,28 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 red, 2 blue, 3 yellow, 4 green -- a red Elf, a blue Wizard, and so on.
                 Passwords remember the hero: any player can type any hero's password
                 and becomes that hero. Battle mode keeps the original choice.
+
+  Saves         Quest and Record keep your progress on this computer (saves.cfg next to
+                ghost.exe): each time the game makes a password for a player at this
+                computer, that player's name, hero and password are saved -- one save
+                for each name and hero, 10 for each kind (GAUNTLET IV Quest, GAUNTLET
+                III Quest, and each Record level set); when a kind is full, its oldest
+                save makes room. The Quest and Record menus are now LOAD SAVEGAME /
+                ENTER PASSWORD / NEW GAME / OPTIONS. With LOAD SAVEGAME, each player who
+                joins sees their saves in their own box, with a picture of the hero:
+                Up/Down to look through them, A, C or Start to load (the name and
+                password are filled in and checked by the game), Left twice to delete,
+                B to type a name instead. Online, each player loads from their own
+                computer (the others see "PLAYER n IS CHOOSING A SAVE").
+
+  Options and   The in-game options (Arcade's, Quest's, Record's and the shared OPTIONS)
+  high scores   and the high score tables are remembered between sessions (options.cfg
+                next to ghost.exe). OPTIONS -> Reset High Scores and Restore Default
+                Options put them back to the game's own (press A or C twice). Neither
+                touches the SHOP. Online games always use the game's own settings.
+                Like the arcade cabinet, Ghost also remembers where Gauntlet II's
+                treasure rooms are in their rotation, so the next game goes on to
+                the next room instead of starting again at the first.
 
   Password      Quest mode (GAUNTLET III and GAUNTLET IV), typing a password: tap B to
                 take back one letter; hold B (or press B with nothing typed) to drop
@@ -325,18 +418,27 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 The merchant (in his shop on the hub) and Morack have their own lines.
                 Each Labyrinth ends in a Gauntlet IV tower top with its own dragon: COURT red
                 (Fire chamber), FOREST green (Earth), DUNGEON yellow (Wind), WATER blue, and
-                the VAULT's golden dragon in the Castle; the special floor tiles are gone.
+                the VAULT's golden dragon in the Castle; the special floor tiles are gone,
+                and the stairs in the bottom corners are exits (back to the hub).
+                A Labyrinth has no password of its own (Gauntlet IV asks for one as you
+                enter a tower): you always start at its first room.
                 The VAULT's "?" room (map 95) hides an extra armor potion in a locked chest.
                 Transporters work as on the NES: one leads to the nearest other transporter
                 on screen; with none in view you come out of the SAME one on its far side
                 (or the nearest free side), so a lone transporter in a corridor lets you pass.
+                The trip takes a moment (Gauntlet 4's sparkle): hold a direction meanwhile,
+                diagonals too, to choose the side you come out on. When two transporters
+                are equally near, the direction you hold also picks which one you go to
+                (on the NES that was down to luck). You can come out onto
+                anything you could walk onto: a trap tile goes off, an item is picked up,
+                an exit takes you out. A monster standing there is pushed aside.
                 The NES game's power potions give the matching Gauntlet 4 power-up (shot
                 power, shot speed, magic, fight power, armor), and its poison is the skull
                 flask: as in Gauntlet II, 50 health lost and dizzy for 10-20 seconds (food
                 cures it). Shoot it instead and the monsters slow down for 30 seconds. Run "Build the data files" again to update nes_levels.bin.
-                Rooms whose plan uses a Gauntlet II wall style Gauntlet IV lacks (6 and up) get
-                Gauntlet II's own wall pictures, read from your arcade ROM -- as do the 11 Gauntlet
-                II arcade mazes with those styles. Floors are Gauntlet II's own everywhere in
+                Walls are Gauntlet II's own pictures, read from your arcade ROM, in every
+                Gauntlet II maze and every GAUNTLET III room (all 16 wall styles; each wall piece
+                picked by its neighbours as the arcade does). Floors are Gauntlet II's own everywhere in
                 GAUNTLET III (rooms, boss floors and the hub) and the Gauntlet II mazes, with Gauntlet II's wall shadows
                 (g2_sprites.bin and gauntlet2_levels.bin: run "Build the data files" again in the
                 launcher to update them).
@@ -397,20 +499,35 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 needs the same file.
 
   Options       MODE SELECT has an OPTIONS line for the settings every mode shares:
-                BGM, Language, Controller Test, Sound Test, Hero Test and Screen Test.
+                BGM, Language, Controller Test, Sound Test, Hero/Monster Test, Screen Test,
+                Statistics, Reset High Scores and Restore Default Options.
                 Each mode's own Options screen keeps only its own settings: Arcade --
                 Credits per Player, Difficulty, Health Per Coin, Reduce Text, Game
-                Type, Start Level; Quest -- Ultimate Challenge; Record -- Start Level.
+                Type, Start Level; Quest -- Ultimate Challenge, GIII Music; Record --
+                Start Level.
+  GIII Music    Quest -> Options -> GIII Music: Gauntlet 4 (the towers' tunes) or NES.
+                With NES, each GAUNTLET III Labyrinth plays an NES Gauntlet tune
+                instead: FOREST track 20, WATER 21, COURT 22, DUNGEON 23, VAULT 24.
+                Your own MP3s replace them as music\g4_20.mp3 .. g4_24.mp3 (or in a
+                music set's folder). Needs nes_music.bin or those MP3s; without
+                either, that Labyrinth keeps its Gauntlet 4 tune.
                 Battle has no Options screen now.
-  Hero Test     OPTIONS -> Hero Test: each hero in the four player colours, walking,
-                shooting, fighting and spinning, in all 8 facings, drawn with your
-                graphics pack (see TESTING A PACK).
+  Hero/Monster  OPTIONS -> Hero/Monster Test: each hero in the four player colours,
+  Test          every monster at its 3 levels, the generators and the items, in all
+                8 facings and every action, drawn with your graphics pack (see
+                TESTING A PACK).
   Screen Test   OPTIONS -> Screen Test: the arcade Gauntlet II's service-mode screen
                 tests. Alpha Test (every letter of the game's font, in both text
                 colours), Color Test (16-step grey, red, green and blue bars) and
                 Convergence Test (a fine grid; left/right changes its colour: white,
                 red, green, blue). A or C: the next test; B or Start: back. Handy for
                 setting up a TV or monitor, and for checking a pack's letters.
+  Statistics    OPTIONS -> Statistics: the arcade Gauntlet II's service-mode statistics,
+                counted on this computer: each player's coins, minutes played with
+                0-4 heroes (0 = menus and attract), total games, total coins and the
+                average play time per coin. A or C: each player's histogram (coins
+                spent by level, in bands of 10 levels); Up: clear statistics (asks
+                first); B or Start: back. Kept in statistics.cfg next to ghost.exe.
 
   Shop          Choose SHOP on the MODE SELECT screen (not online). Record mode earns
                 shop points: when a run ends with ABORT on the results screen after
@@ -427,10 +544,11 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     thief can't steal it.
                   ARCADE UPGRADES   CREDITS 10 to 20, then INFINITE CREDITS (you never
                                     use up credits); OWN CREDITS (your credits aren't
-                                    shared, at least 9); START 2500HP to 50000HP (each
-                                    coin gives at least that much health); NO HEALTH
-                                    DRAIN (health stops counting down; damage still
-                                    hurts).
+                                    shared, at least 9); COIN MULTIPLIER x2 to x8 (each
+                                    coin gives that many times the health: 2000 becomes
+                                    4000 ... 16000); NO HEALTH DRAIN (health stops
+                                    counting down; damage still hurts). START nnnnHP
+                                    bought before is gone: its price came back as score.
                   Quest heroes      XP +1% up to +50% experience for that hero.
                   GAUNTLET IV       for each hero, in GAUNTLET IV's Quest: HEAL RING
                                     (always worn: no damage from the Fire tower's tiles
@@ -439,14 +557,16 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     (those tiles do nothing to you), NO CONFUSE (the
                                     Castle's tiles; shown once you have held the
                                     DEFEND ORB).
+                  GAUNTLET III      UNLOCKED CHESTS (3M): in GAUNTLET III's Quest, locked
+                                    chests open without a key, and no key is used.
                   ULTIMATE CHALLENGE  GAUNTLET III and IV: offered after finishing that
                                     Quest with all four heroes. Once bought, switch it
                                     on in the Quest's Options ("Locked" until then).
                                     While on: no shop upgrades, health locked to 750
                                     (GAUNTLET III) or 2000 (GAUNTLET IV), no equipment
                                     and no experience.
-                  ZOOM OUT          Arcade and Quest upgrades: 5% to 75% (1.25M, +50K a
-                                    step), then SEE ENTIRE MAP (5M). The play area shows
+                  ZOOM OUT          Arcade and Quest upgrades: 5% to 75% (6.25M, +250K a
+                                    step), then SEE ENTIRE MAP (25M). The play area shows
                                     more of the maze, and everything in that bigger view
                                     is alive: monsters move, shots fly to its edge and
                                     magic reaches all of it. Generators spawn as often
@@ -493,16 +613,17 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
   Sound effects In the Gauntlet II mazes the arcade's own sound effects play for the things
                 Gauntlet 4 has no sound for: the dragon's head struck (a new pitch each
                 time), a chest opening, a stun tile, acid, becoming IT, the exit moving,
-                poison, a reflected shot, pushing a wall. They come from g2_sfx.bin, which
+                shooting poison (a loop while the monsters are slowed, and a warning
+                just before it ends), a reflected shot, pushing a wall, a lobber
+                throwing, "all walls are now exits". They come from g2_sfx.bin, which
                 "Build the data files" records from the Gauntlet II zip by running the
                 arcade's sound board (YM2151 by ymfm, Aaron Giles, BSD licence). The
                 Effects volume sets them.
 
   Gauntlet II levels
                 Arcade and Record mode play the 117 mazes of the 1986 arcade Gauntlet II
-                instead of Gauntlet 4's: choose GAUNTLET II on the SELECT GAME screen,
-                or start with play_g2.bat (--level-set gauntlet2) to have it chosen
-                already. Online, everyone needs the same file.
+                instead of Gauntlet 4's: choose GAUNTLET II on the SELECT GAME screen.
+                Online, everyone needs the same file.
                 Needs gauntlet2_levels.bin next to ghost.exe, made
                 from the Gauntlet II ROM set by import_gauntlet2.py and g2_convert.py.
                 Working: destructible walls (shoot them: 3 stages), secret walls (look
@@ -555,13 +676,19 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 100 health rather than an item ("KILL MUGGER TO RECOVER FOOD") -- but
                 shoot him and all he drops is a bottle of cider, as in the arcade. The first on a level is a mugger half the time; after a
                 theft the next one is always a mugger, after a mugging a thief.
+                Each robs only once. After that a thief hits any hero who gets in
+                its way (the Wizard hardest, the Valkyrie least, less with extra
+                armour), and now and then it laughs at you.
+                Neither comes into a treasure room or secret room before level 60.
                 The dragon (Gauntlet II's own picture, from g2_sprites.bin next to
                 gauntlet2_levels.bin) guards 18 of the mazes from level 12 on. It sleeps
                 until someone comes within 4 squares, wakes up and then stays awake: it
                 sways its head and breathes fire in one of five patterns, keeps breathing
                 while you stand in front of its mouth, and turns towards the nearest hero
-                if that side is open. Only shots at its head hurt it -- 20 hits slay it
-                and it leaves treasure. Magic stuns it for a few seconds.
+                if that side is open. Only shots at its head hurt it, and only while it
+                is breathing fire (as in the arcade) -- 10 hits slay it and it leaves
+                treasure; each hit makes it switch to another of its five fire
+                patterns. Magic stuns it for a few seconds.
                 Invisible walls: in mazes 6, 23 and 101 all walls are invisible, and in
                 94, 97, 101 and 115 the trap walls are -- they are still there and still
                 block you, as in the arcade.
@@ -571,17 +698,35 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 can go off screen), shown in a message when the maze starts. "Off
                 screen": the camera follows the middle of the group and nobody is held
                 at the screen's edge, so heroes can wander out of sight. The pattern repeats every 400 levels.
+                Hidden potion: from level 6, and then every 4 levels, a power potion
+                is put on a random empty square ("FIND THE HIDDEN POTION"), as in the
+                arcade.
                 Narration: with g2_speech.bin next to ghost.exe the arcade Gauntlet II
-                voice speaks: "Red Warrior" (your colour and hero) when you join, and
-                "... needs food, badly" and "... is about to die" as your health runs
-                low, "... shot the food", "... is now IT", the maze's rules (invisible
-                walls, shots that stun or hurt), the treasure room, and the amulets.
-                Gauntlet 4's own sounds stay. make_data.sh makes the file from your
-                gauntlet2.zip.
-                Gauntlet II sound test: OPTIONS -> Sound Test has a fourth row, "G II",
-                under BGM (with g2_sfx.bin or g2_speech.bin). Its numbers are the
-                arcade's own service-mode sound test: 1-73 effects, 74-213 the voice,
-                with names from G2_SOUND_TEST.txt. Left/right picks, A or C plays.
+                voice speaks when and as often as the arcade does (traced in its
+                program): "Welcome!" and "Red Warrior" (your colour and hero) when you
+                join; low-health warnings ("... needs food, badly", "... is about to
+                die", "all your powers will be lost"); "that was a heroic effort" after
+                surviving a heavy attack; "... now has extra speed" and the other
+                powers and amulets; shot food and potions; fake exits ("fooled you!");
+                the first-time hint boxes; the maze's rules and level-start taunts; and
+                in treasure rooms the countdown from ten (now and then a fake one:
+                "just kidding!"). make_data.sh makes the file from your gauntlet2.zip.
+                Sound effects: with g2_sfx.bin next to ghost.exe, the Gauntlet II level
+                set uses the arcade's own effects where the arcade has one: doors, keys,
+                food, treasure and potions, magic, monster and ghost hits, the thief and
+                mugger, coins, joining, exits, the low-health heartbeat and hero deaths
+                (each player and hero has their own, as in the arcade). A hero's shot
+                is now and then the arcade's (each hero has their own), otherwise
+                Gauntlet 4's. With the music off (Music volume 0), each maze starts
+                with the arcade's short maze-start tune, and a secret room with the
+                Gauntlet II title tune, as the arcade does. Gauntlet 4's sounds stay for
+                the rest (Death, transporters, traps) and the music.
+                Sound test: OPTIONS -> Sound Test is one list of every sound, in five
+                groups: GIV VOICES, GIV EFFECTS, GIV MUSIC, GII EFFECTS, GII VOICES
+                (the GII groups with g2_sfx.bin / g2_speech.bin). Each sound shows its
+                group, number and name. GII numbers are the arcade's own service-mode
+                sound test (1-73 effects, 74-213 the voice). Left/right: the next or
+                previous sound, up/down: the next or previous group, A or C plays.
                 Attract screens: with g2_attract.bin next to ghost.exe, Gauntlet 4's
                 attract loop (left alone at the title) is followed by the arcade
                 Gauntlet II screens: the title with its colour-cycling logo, the demo
@@ -593,13 +738,23 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 one replaces a piece of music; anything without a file keeps the game's
                 own music. Clean recordings also avoid the Mega Drive's habit of
                 dropping instruments from the music while sound effects play.
+                Music sets: to keep more than one soundtrack, give each its own folder
+                inside "music" (for example music\Orchestral\g4_06.mp3 and
+                music\Metal\g4_06.mp3), named as below. Choose one with "Music set"
+                in the launcher (Audio), SONGS in the pause menu, or SONGS in the
+                Quest CAMP screen's Options page (A next, B back). The choices are
+                Original (the game's own music), Music folder (MP3s straight in
+                "music", if there are any) and each set folder. A song a set lacks
+                plays the game's own. A change during play starts the tune that is
+                playing again from the new set. The choice is saved in launcher.cfg.
                   g4_XX.mp3        Gauntlet 4's track XX (see the list below). It starts
                                    whenever the game would start that track, so the
                                    game's own order is kept. To see which number plays
-                                   where, run music_log.bat: it lists every track the
-                                   game starts (also in music_log.txt).
+                                   where, set Tools -> Log music tracks to on in the
+                                   launcher and play: music_log.txt lists every track
+                                   the game starts.
                 Gauntlet 4's tracks (names from the game's own Sound Test, OPTIONS ->
-                Sound Test -> BGM, in the same order; "once" = plays once, no loop):
+                Sound Test -> GIV MUSIC, in the same order; "once" = plays once, no loop):
                   g4_00.mp3  Main theme (title screen, once)
                   g4_01.mp3  Treasure Room 1P (once)  \
                   g4_02.mp3  Treasure Room 2P (once)   | the treasure room's timer tune,
@@ -621,7 +776,7 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                   g4_12.mp3  "..." (short loop)
                   (13 and 14 are "BGM stop" and "BGM fade out": no music.)
                 Where 05 and 0B-12 play (Quest mode, the boss, game over, ...) is not
-                worked out yet: music_log.bat shows it as you play.
+                worked out yet: Log music tracks (launcher, Tools) shows it.
                   g2_level.mp3     Gauntlet II levels: starts on level 1 and plays on.
                   g2_treasure.mp3  Gauntlet II treasure rooms.
                   g2_secret.mp3    Gauntlet II secret rooms.
@@ -629,16 +784,17 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                    treasure or secret room.
                   g2_attract.mp3   the Gauntlet II attract screens.
                 Each MP3 loops. --nomusic turns all music off, MP3s included.
-                Clean Gauntlet 4 music without recording anything: double-click
-                extract_music.bat once (about 5 minutes, no window). It plays every
+                Clean Gauntlet 4 music without recording anything: in the launcher,
+                choose "Build the data files" once (the music takes about 5 minutes,
+                no window; the launcher shows how far it is). It plays every
                 Gauntlet 4 tune from your own ROM with no sound effects in the way,
                 finds where each one loops, and saves them all in g4_music.bin next to
                 ghost.exe (about 58 MB). From then on the game plays those recordings
                 instead of the Mega Drive music, so no instrument drops out when a
                 sound effect plays. Your own g4_XX.mp3 files still come first. Delete
                 g4_music.bin to go back to the original sound.
-                To listen to the recordings on their own: double-click music_to_wav.bat.
-                It writes every track as a WAV file (g4_00.wav, g4_01.wav, ...) into a
+                To listen to the recordings on their own: in the launcher, Tools ->
+                Music to WAV files. It writes every track as a WAV file (g4_00.wav, g4_01.wav, ...) into a
                 folder called music_wav; open them in any media player. Looping tunes
                 play their loop twice, so you can hear the jump back. Start skips to the mode select, as usual. Not shown in
                 online games. make_data.sh makes the file from your gauntlet2.zip.
@@ -676,17 +832,19 @@ setting (the host refuses a player whose setting differs, with the "different RO
 Up to four players, each on their own computer. Each computer runs the whole game, and
 only the button presses travel over the internet, so very little data is sent.
 
-One person is the HOST (always player 1). The others JOIN (players 2, 3, 4, in the order
-they connect).
+One person is the HOST (always player 1, red). The others JOIN and pick their colour
+(2P blue, 3P yellow, 4P green). Everyone starts the game the usual way (double-click
+ghost.exe, Play), then after the title chooses ONLINE on the SELECT PLAY screen:
 
-  HOST:  double-click host.bat
-         type the total number of players (2, 3 or 4) and press Enter
-         wait: the game starts when everyone has joined
+  HOST:  choose HOST GAME. The screen shows your address and lists who has joined;
+         press Start when everyone is in.
 
-  JOIN:  double-click join.bat
-         type the host's address and press Enter
+  JOIN:  choose JOIN GAME, type the host's address and press Enter, pick your colour
+         with left/right, then wait for the host to start.
 
-With 3 or 4 players the Team Player adapter is switched on automatically.
+When the host starts, every copy restarts once by itself and connects (see ONLINE FROM
+INSIDE THE GAME near the top). With 3 or 4 players the Team Player adapter is switched on
+automatically.
 
 Your own controls (keyboard player 1 keys, player 2 keys or any gamepad) all control
 your player, whichever number you are. The window title shows which player you are.
@@ -700,8 +858,8 @@ are two ways:
   EASIEST -- a virtual network (no router settings needed)
     Install Tailscale (https://tailscale.com, free for personal use) on every computer and
     sign in to the same network (the host can invite the others). Each computer gets an
-    address like 100.x.y.z; the joining players type the HOST's Tailscale address in
-    join.bat. ZeroTier works the same way.
+    address like 100.x.y.z; the joining players type the HOST's Tailscale address on the
+    JOIN GAME screen. ZeroTier works the same way.
 
   OR -- port forwarding on the host's router
     In the router's settings, forward TCP port 47100 to the host computer's local address
@@ -726,8 +884,9 @@ one: 4 frames (about 1/15 of a second) on a home network, more over the internet
 a delay makes the game slow and the sound crackly, because every computer has to wait for
 the others' presses.
 
-To set it yourself instead (host.bat only), open host.bat in Notepad and add  --delay 8  at
-the end of the ghost.exe line. Only the host's setting counts; it is sent to everyone.
+You should not need to change it. If online play is jerky, the HOST can set it in the
+launcher: Tools -> Online delay (automatic, or 4 to 30 frames; higher = smoother but the
+buttons answer later). Only the host's setting counts; it is sent to everyone.
 
 
    4c. Online messages (in the console window)
@@ -767,12 +926,12 @@ the end of the ghost.exe line. Only the host's setting counts; it is sent to eve
       runs (paced by a timer instead).
 
   The joining player cannot connect ("cannot connect to the host")
-      Check the address, that the host started host.bat first, the firewall question on the
-      host, and the port forwarding / Tailscale setup in 4a.
+      Check the address, that the host was already on the HOST GAME screen, the firewall
+      question on the host, and the port forwarding / Tailscale setup in 4a.
 
   Crackling or stuttering sound
       The game keeps about 60 ms of sound queued. On a slow or busy computer, more helps:
-      add  set G4LATENCY=120  (milliseconds) as a line before ghost.exe in the launcher.
+      in the launcher, Audio -> Sound buffer: try 120 ms.
 
   "cannot listen on that port (in use?)"
       Another copy of the game is still hosting. Close it and try again.
@@ -783,13 +942,14 @@ the end of the ghost.exe line. Only the host's setting counts; it is sent to eve
 
   ghost.exe ROM [options]
 
-  --window              play in a window (the launchers use this)
+  --window              play in a window (the launcher uses this)
   --frames N            stop after N frames (0 = never; the default with --window)
   --teamplayer          Sega Team Player on port 1, players 1-4
   --original            no extras (section 3a): the game as on the cartridge
   --arcade-colours      start with the arcade colours on (needs arcade_colours.txt)
   --colours-file FILE   arcade_colours.txt somewhere else
-  --nomusic             No music: sound effects and voices only (play_g2_nomusic.bat)
+  --nomusic             No music at all, whatever the volume (for testing). Music volume 0
+                        is also no music, and turning it up in the pause menu brings it back
   --level-set gauntlet2 Arcade/Record play the Gauntlet II mazes (gauntlet2_levels.bin)
   --g2-levels FILE      gauntlet2_levels.bin somewhere else
   --nosound             no sound (60 Hz timer pacing)
@@ -798,6 +958,9 @@ the end of the ghost.exe line. Only the host's setting counts; it is sent to eve
   --players N           with --host: total players, 2-4
   --join HOST:PORT      join an online game
   --delay N             with --host: input delay in frames (default: timed)
+  --sound-buffer MS     milliseconds of sound queued (default 60)
+  --music-log FILE      list every music track the game starts in FILE
+  --dump-tiles DIR      save every picture shown into DIR (for graphics packs)
   --shot F,F,...        save those frames as pictures (.ppm)
   --out DIR             folder for the pictures
   --press [P:]BUTTON@F-F   hold a button from frame F to frame F (player P, default 1);
