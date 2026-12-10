@@ -15,8 +15,7 @@ python3 - "$N" <<'EOF'
 import sys, zipfile
 n = sys.argv[1]; w = "host/win/"
 files = ["ghost.exe", "SDL3.dll", "README.txt", "THIRD_PARTY_LICENSES.txt",
-         "play.bat", "play4.bat", "play_g2.bat", "play_g2_nomusic.bat", "host.bat", "join.bat",
-         "extract_music.bat", "music_to_wav.bat", "music_log.bat", "dump_tiles.bat"]
+         ]   # (user 2026-12-06: no .bat files -- "contain all of the processes inside the launcher")
 with zipfile.ZipFile(f"releases/{n}-windows.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for f in files:
         z.write(w + f, f"{n}/{f}")

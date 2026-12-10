@@ -266,3 +266,7 @@ import subprocess
 _here = os.path.dirname(os.path.abspath(__file__))
 subprocess.run([sys.executable, "-I", os.path.join(_here, "hero_plainfill.py"), rom_path, xbla_path, out], check=False)
 subprocess.run([sys.executable, "-I", os.path.join(_here, "hero_nearfill.py"), rom_path, out], check=False)
+# ... and a picture per hero FRAME tile from its own arcade frame, looked up by cartridge address (user 2026-12-06)
+subprocess.run([sys.executable, "-I", os.path.join(_here, "hero_frames.py"), rom_path, xbla_path, out], check=False)
+# ... and the monsters' frames the same way (user 2026-12-07)
+subprocess.run([sys.executable, "-I", os.path.join(_here, "monster_frames.py"), rom_path, xbla_path, out], check=False)
