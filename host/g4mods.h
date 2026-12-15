@@ -53,6 +53,26 @@ int mods_zoom_now(void);
 int mods_layout_zoom(void);                            /* display layout: compact/zoomed shape for the whole game (0 = original) */
 int mods_layout_wide(void);
 const char *mods_map_label(void);
+int mods_room_seconds(int p);           /* the secret room's time left for player p (-1 none) */
+int mods_editor_on(void);                              /* MAZE EDITOR (g4mods.cpp): editing now */
+int mods_editor_mode(void);                            /* an editor session (the pause menu's BACK TO EDITOR) */
+void mods_editor_resume(void);
+int mods_editor_quit_take(void);                       /* 1 once: end the game (SAVE + EXIT) */
+void mods_editor_mouse(int cx, int cy, int buttons);   /* the cell under the mouse (-1 none), buttons bit 0 left 1 right */
+int mods_editor_cursor(int *x, int *y);
+int mods_editor_lines(char (*l)[16], int max);
+int mods_editor_pieces(void);                           /* PIECE PICKER: how many pieces */
+int mods_editor_piece_cell(int k, int *big);            /* piece k's cell in the catalogue (big: the dragon's 2 x 2) */
+int mods_editor_piece_now(void);                        /* the piece chosen */
+int mods_editor_piece_is_start(int k);
+void mods_editor_pick(int k);                           /* (a mouse click on the grid) */
+void mods_editor_set_cols(int n);                       /* the grid's columns (the d-pad's up/down) */
+void mods_editor_set_pos(int k, int row, int col);      /* piece k's row and column in the grid */
+int mods_editor_section(int k, const char **name);      /* piece k's group (name: when k starts it)*/
+int mods_editor_catalog_now(void);                      /* copy the catalogue's cells this frame */
+int mods_editor_catalog_busy(void);                     /* the catalogue is up: don't show the frame */
+void mods_editor_catalog_request(void);
+int mods_editor_menu_open(void);
 const int *mods_pic(int slot);
 int mods_wall_colours(uint32_t pal[16]);               /* the Gauntlet II walls' colours now (0 = none) */
 const uint8_t *mods_wall_sheet_up(int id, int scale);  /* wall sheet 180-185 enlarged, palette format */
@@ -63,6 +83,8 @@ int host_widescreen(void);                             /* g4host: --widescreen *
 int host_compact_panel(void);
 int host_split_screen(void);                          /* g4host: --split-screen (launcher Video: Player cameras) */
 int mods_pcam(void);
+int mods_cpu_active(void);                              /* CPU OPPONENT: a CPU plays player 2 (Battle, offline) */
+uint8_t mods_cpu_buttons(void);                         /* its buttons this frame (held[] bits) */
 uint8_t mods_data_out(int p);                         /* SAVES: this computer's next data byte for player p (0 = none) */
 void mods_data_in(const uint8_t d[4]);                /* SAVES: every player's data byte this frame (the same on every copy) */                                 /* player cameras on (game logic) */
 int mods_save_view(int p, char line[3][32], int *cls, uint16_t *pal);   /* SAVES: player p's save list, if open (display) */

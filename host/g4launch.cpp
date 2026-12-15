@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include "g4launch.h"
 #include "g4data.h"
+#include "g4pack.h"                                    /* pack_zip_folder */
 #include "g2run.h"
 #include "nesmusic.h"
 #include "nesrooms.h"
@@ -352,7 +353,7 @@ static void tail(char *out, size_t n, const char *s, int width)   /* a long path
 }
 enum { M_PLAY, M_HOST, M_JOIN, M_VIDEO, M_AUDIO, M_FOLDER, M_BUILD, M_QUIT,
        M_RES, M_DISPLAY, M_ASPECT, M_PACK, M_MUSIC, M_SFX, M_VOICE, M_BACK, M_CONTROLS, M_WIDE, M_PANEL, M_WRAP, M_SPLIT,
-       M_TEAM, M_SOUNDBUF, M_TOOLS, M_DELAY, M_MLOG, M_DUMP, M_WAVS, M_PADSBG, M_FLOG, M_MSET, M_COUNT };
+       M_TEAM, M_SOUNDBUF, M_TOOLS, M_DELAY, M_MLOG, M_DUMP, M_WAVS, M_PADSBG, M_FLOG, M_MSET, M_ZIPPACK, M_COUNT };
 /* pages: 0 main, 1 Video, 2 Audio, 3 Controls, 4 Tools -- each a list of the items above, ending with -1.
    (User 2026-12-06: "contain all of the processes inside the launcher" -- the old .bat files' jobs are here:
    play4.bat = Players on this PC, music_log.bat = Log music tracks, dump_tiles.bat = Save tiles for packs,
@@ -362,12 +363,12 @@ static const int PAGE_ITEMS[5][10] = {
     {M_RES, M_DISPLAY, M_ASPECT, M_WIDE, M_PANEL, M_WRAP, M_SPLIT, M_PACK, M_BACK, -1},
     {M_MUSIC, M_MSET, M_SFX, M_VOICE, M_SOUNDBUF, M_BACK, -1},
     {M_TEAM, M_PADSBG, M_BACK, -1},
-    {M_DELAY, M_MLOG, M_DUMP, M_FLOG, M_WAVS, M_BACK, -1}};
+    {M_DELAY, M_MLOG, M_DUMP, M_FLOG, M_WAVS, M_ZIPPACK, M_BACK, -1}};
 static const char *ITEM_NAMES[M_COUNT] = {"Play", "Host an online game", "Join an online game", "Video", "Audio", "ROM folder",
     "Build the data files", "Quit", "Resolution", "Display", "Aspect ratio", "Graphics pack", "Music volume", "Effects volume",
     "Voice volume", "Back", "Controls", "Widescreen", "Status panel", "Screen wrap", "Player cameras",
     "Players on this PC", "Sound buffer", "Tools", "Online delay", "Log music tracks", "Save tiles for packs", "Music to WAV files",
-    "Pads in background", "Log frame times", "Music set"};
+    "Pads in background", "Log frame times", "Music set", "Zip a graphics pack"};
 static const int SOUND_BUFS[] = {0, 60, 80, 100, 120, 160, 200, 250};   /* ms; 0 = automatic */
 static void step_new(launch_choice *ch, int item, int d)   /* left/right/Enter on the Controls / Audio / Tools settings */
 {
@@ -399,7 +400,25 @@ static void scan_packs(const char *base)
         if ((sub = opendir(p))) { closedir(sub); snprintf(pack_names[n_packs++], sizeof pack_names[0], "%s", de->d_name); }
     }
     closedir(d);
+    if ((d = opendir(dir))) {                            /* + zipped packs (packs/<name>.zip, g4pack.cpp) not also a folder */
+        while ((de = readdir(d)) && n_packs < 32) {
+            size_t l = strlen(de->d_name); int k, dup = 0;
+            if (de->d_name[0] == '.' || l < 5 || l - 4 >= sizeof pack_names[0] || (strcmp(de->d_name + l - 4, ".zip") && strcmp(de->d_name + l - 4, ".ZIP"))) continue;
+            for (k = 0; k < n_packs; k++) if (strlen(pack_names[k]) == l - 4 && !memcmp(pack_names[k], de->d_name, l - 4)) dup = 1;
+            if (!dup) snprintf(pack_names[n_packs++], sizeof pack_names[0], "%.*s", (int)(l - 4), de->d_name);
+        }
+        closedir(d);
+    }
 }
+static int pack_is_folder(const char *base, const char *name)
+{
+    char p[1400]; DIR *d;
+    if (!name[0]) return 0;
+    snprintf(p, sizeof p, "%spacks/%s", base, name);
+    if (!(d = opendir(p))) return 0;
+    closedir(d); return 1;
+}
+static int zip_pending;                                  /* Tools > Zip the graphics pack: 1 = message shown, 2 = do it */
 /* The music is recorded by a second copy of the program running in the background
    (ghost ROM --frames 0 --extract-music g4_music.bin --progress FILE --build-upscaled packs/upscaled; it makes the
    Upscaled graphics pack first, a second or two, then records the music, about 5 minutes):
@@ -538,6 +557,11 @@ int launch_run(const char *base, launch_choice *ch)
                 else if (rec_proc) snprintf(msg, sizeof msg, "Wait for the music recording to finish.");
                 else { SDL_CreateDirectory(dir); snprintf(msg, sizeof msg, music_to_wav(bin, dir) ? "Could not write the WAV files." : "WAV files built in the music_wav folder."); }
             }
+            else if (item == M_ZIPPACK) {                  /* user 2026-12-10: a pack folder -> packs/<name>.zip (smaller on disk) */
+                if (!ch->pack[0]) snprintf(msg, sizeof msg, "Choose a graphics pack on the Video page first.");
+                else if (!pack_is_folder(base, ch->pack)) snprintf(msg, sizeof msg, "That pack is already a zip.");
+                else { snprintf(msg, sizeof msg, "Zipping %s... (this can take a minute)", ch->pack); zip_pending = 1; }
+            }
             else if (item == M_BACK) { sel = page; page = 0; }
             else if (item == M_RES || item == M_DISPLAY || item == M_ASPECT || item == M_WIDE || item == M_PANEL || item == M_WRAP || item == M_SPLIT || item == M_PACK || item == M_MUSIC || item == M_SFX || item == M_VOICE || item == M_MSET) {
                 /* Enter steps forward, as right does */
@@ -647,6 +671,7 @@ int launch_run(const char *base, launch_choice *ch)
                 if (it == M_DUMP) snprintf(line, sizeof line, "< %s >", ch->dump_tiles ? "on" : "off");
                 if (it == M_FLOG) snprintf(line, sizeof line, "< %s >", ch->frame_log ? "on" : "off");
                 if (it == M_WAVS) snprintf(line, sizeof line, "%s", have_file(base, "g4_music.bin") ? "Enter" : "(no music yet)");
+                if (it == M_ZIPPACK) { tail(t, sizeof t, ch->pack, 12); snprintf(line, sizeof line, "%s", !ch->pack[0] ? "(pick in Video)" : pack_is_folder(base, ch->pack) ? t : "(zipped)"); }
                 if (it == M_MUSIC) snprintf(line, sizeof line, "< %2d >%s", ch->vol_music, ch->vol_music ? "" : " off");
                 if (it == M_SFX) snprintf(line, sizeof line, "< %2d >", ch->vol_sfx);
                 if (it == M_MSET) { tail(t, sizeof t, music_set_label(ch->music_set), 14); snprintf(line, sizeof line, "< %s >", t); }
@@ -693,7 +718,7 @@ int launch_run(const char *base, launch_choice *ch)
                     "Log frame times: frame_log.txt, to",
                     "find slowdowns. (Next Play only.)",
                     "Music to WAV files: music_wav folder.", 0 };
-                const char *const *h = page == 2 ? help2 : help4; int y = 120;
+                const char *const *h = page == 2 ? help2 : help4; int y = page == 4 ? 132 : 120;
                 SDL_SetRenderDrawColor(ren, 160, 160, 160, 255);
                 for (; *h; h++, y += 9) SDL_RenderDebugText(ren, 16, (float)y, *h);
             }
@@ -761,6 +786,15 @@ int launch_run(const char *base, launch_choice *ch)
                 } }
             SDL_RenderPresent(ren);
         }
+        if (zip_pending == 2) {                          /* (after the "Zipping" message was shown) */
+            char dir[1300], zip[1300], m[300];
+            snprintf(dir, sizeof dir, "%spacks/%s", base, ch->pack); snprintf(zip, sizeof zip, "%spacks/%s.zip", base, ch->pack);
+            if (pack_zip_folder(dir, zip, m, sizeof m) >= 0)
+                snprintf(msg, sizeof msg, "%s Delete the %s folder to use it.", m, ch->pack);
+            else snprintf(msg, sizeof msg, "%s", m);
+            zip_pending = 0; scan_packs(base);
+        }
+        else if (zip_pending == 1) zip_pending = 2;
         frame++;
         if (shot && (!keys || !*keys) && frame > (getenv("G4LAUNCHWAIT") ? atoi(getenv("G4LAUNCHWAIT")) : 2)) {   /* test aid: save the
                                                               screen and quit (G4LAUNCHWAIT=frames first) */

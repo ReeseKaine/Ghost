@@ -21,6 +21,31 @@ Put your ROM in this folder and name it:
 
 The launcher (double-click ghost.exe) uses gauntlet4.bin when it is here.
 
+WHAT'S NEW IN 0.2.3:
+  - BATTLE against the computer: with one controller a CPU player joins as player 2
+    (Easy / Medium / Hard on the BATTLE menu's 4th line). Battle rounds and winning the
+    whole match earn shop points, online too.
+  - HORDE MODE (BATTLE menu): 1-4 players team up against endless monster waves in the
+    Battle arenas, offline or online. Each cleared wave earns shop points, shop upgrades
+    are switched off, and your best wave is remembered.
+  - MAZE EDITOR: SELECT GAME -> MY MAZES. Build your own mazes from Gauntlet II's walls,
+    floors and objects (mouse or pad), test-play them, then play them in a row.
+  - Quest: the menu is LOAD GAME / NEW GAME / OPTIONS; Gauntlet IV's towers remember your
+    progress in saves (no tower password screen). MODE SELECT describes each mode.
+  - Shop: start with your hero's best weapon, armour or shield; tower immunities (shown
+    once a hero has finished that tower); DOUBLE power-ups in Quest; XP up to +100%; a
+    description for every item; new prices. ULT. CHALLENGE appears once you have earned
+    it. Secret rooms play as in the arcade and pay 250M shop points.
+  - Graphics packs can be one zip file (Tools -> Zip a graphics pack).
+  - Your own MP3s for the title and other one-off tunes play once instead of looping.
+  - Fixes: NO NO-SHOT / NO NO-MAGIC now really let you shoot and use potions there; shots
+    no longer fly for ever in wrapping mazes; diagonal shots pass through corner gaps;
+    transporters (a hero could freeze on one in Gauntlet mazes; Gauntlet IV Quest 191's
+    top-right one); a key is placed when a maze's start is locked in with none; the
+    attract demo after a Deeper Dungeons game; edge walls at normal zoom; the Quest panel
+    name; the Gramme Sword's slow shots; heroes walk freely in the whole-map view.
+  - Online: 0.2.3 only plays with 0.2.3 (everyone needs the new ghost.exe).
+
 WHAT'S NEW IN 0.2.2:
   - GAUNTLET III, start to finish: the Vault's Gold Dragon, the Orb chamber, Morack's
     second form, the epilogue and both endings; no tower password screen; 3-digit room
@@ -170,6 +195,14 @@ to ghost.exe, for example packs\MyPack\, with
   whole, and Death has its outline all the way round.
   Choose it in the launcher: Video -> Graphics pack -> xbla_hd. It is made from your own
   copies: never share or upload it.
+
+ZIPPED PACKS (new in 0.2.3): a pack can also be one zip file, packs\MyPack.zip, holding
+the same files. It works the same and takes far less room on the disk (the XBLA pack: about
+170 MB as a folder of 42,719 small files, about 24 MB as one zip). To make one: choose the
+pack in Video -> Graphics pack, then Tools -> Zip a graphics pack, Enter (it can take a
+minute; the zip is checked before it is kept). Then delete the pack's folder: while the
+folder is there, the game uses the folder (the one you draw in). Zips made with other zip
+tools work too.
 
 TESTING A PACK: HERO/MONSTER TEST. Choose OPTIONS on the MODE SELECT screen, then
 Hero/Monster Test, to see the pictures with the graphics pack you chose. Up/down picks
@@ -353,13 +386,21 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 computer, that player's name, hero and password are saved -- one save
                 for each name and hero, 10 for each kind (GAUNTLET IV Quest, GAUNTLET
                 III Quest, and each Record level set); when a kind is full, its oldest
-                save makes room. The Quest and Record menus are now LOAD SAVEGAME /
-                ENTER PASSWORD / NEW GAME / OPTIONS. With LOAD SAVEGAME, each player who
-                joins sees their saves in their own box, with a picture of the hero:
-                Up/Down to look through them, A, C or Start to load (the name and
-                password are filled in and checked by the game), Left twice to delete,
-                B to type a name instead. Online, each player loads from their own
-                computer (the others see "PLAYER n IS CHOOSING A SAVE").
+                save makes room. The QUEST menu is LOAD GAME / NEW GAME / OPTIONS:
+                LOAD GAME opens player 1's saves at once (no Start needed); other players
+                join with Start and get their own list. NEW GAME is the hero choice and
+                a new name. The RECORD menu is LOAD SAVEGAME / ENTER PASSWORD / NEW GAME
+                / OPTIONS. Each player's saves are in their own box, with a picture of
+                the hero: Up/Down to look through them, A, C or Start to load (the name
+                and password are filled in and checked by the game), Left twice to
+                delete, B to go back (Quest: you leave; with nobody left, the QUEST menu
+                returns) or, in Record, to type a name instead. Online, each player
+                loads from their own computer (the others see "PLAYER n IS CHOOSING A
+                SAVE").
+                GAUNTLET IV towers: a save also keeps what you have cleared on each
+                tower floor, so a loaded game no longer asks for a tower password and
+                the towers remember your progress. CAMP -> Exit to Menu saves first.
+                (Saves made before version 0.2.3 don't have this yet.)
 
   Options and   The in-game options (Arcade's, Quest's, Record's and the shared OPTIONS)
   high scores   and the high score tables are remembered between sessions (options.cfg
@@ -380,9 +421,11 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 back further). During a quest, press Start for the CAMP screen and
                 Left/Right to its last page, "Options": Up/Down choose, A or C makes
                 MUSIC / EFFECTS / VOICE louder and B softer, and A on EXIT TO MENU
-                asks ARE YOU SURE? -- A again ends the quest (back to SELECT PLAY);
+                asks ARE YOU SURE? -- A again ends the quest (back to MODE SELECT);
                 B, Up or Down keeps playing. The game's own way still works
-                too: hold A+B+C and press Start.
+                too: hold A+B+C and press Start. Walking into the MAGICAL ROOM before
+                the quest is won ends the game too (your progress is saved) and
+                brings back the QUEST menu.
 
   Logo          In Arcade and Record mode the logo beside the maze names the game you are
                 playing: GAUNTLET for the Gauntlet mazes, GAUNTLET II for the Gauntlet II
@@ -532,16 +575,20 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
   Shop          Choose SHOP on the MODE SELECT screen (not online). Record mode earns
                 shop points: when a run ends with ABORT on the results screen after
                 a level, each player gets the score per coin gained in that sitting
-                (1 point of score = 1 shop point). In the shop pick your player
+                (1 point of score = 1 shop point). BATTLE rounds and HORDE MODE waves
+                pay shop points too (see those entries). In the shop pick your player
                 number (the controller you play with), then ARCADE MODE or QUEST MODE,
                 then a hero or a group of upgrades. A or C buys, B goes back. Each
-                list only shows what you can buy next. Upgrades work in Arcade and
-                Quest mode, not in Battle or Record:
-                  Hero power-ups    "START" (500K): that hero starts with the power-up.
+                list only shows what you can buy next, and the item under the cursor
+                is explained under the list. Upgrades work in Arcade and Quest mode,
+                not in Battle or Record:
+                  Hero power-ups    "START" (10M): that hero starts with the power-up.
                                     It appears once that hero has found the hidden
-                                    potion for it in that mode. "PERM" (750K, after
-                                    START): the hero keeps it after continuing, and the
-                                    thief can't steal it.
+                                    potion for it in that mode. Arcade: "PERM" (20M,
+                                    after START): the hero keeps it after continuing,
+                                    and the thief and poison can't take it. Quest:
+                                    "DOUBLE" (50M, after START): the hero starts with a
+                                    double dose of it.
                   ARCADE UPGRADES   CREDITS 10 to 20, then INFINITE CREDITS (you never
                                     use up credits); OWN CREDITS (your credits aren't
                                     shared, at least 9); COIN MULTIPLIER x2 to x8 (each
@@ -549,22 +596,29 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     4000 ... 16000); NO HEALTH DRAIN (health stops
                                     counting down; damage still hurts). START nnnnHP
                                     bought before is gone: its price came back as score.
-                  Quest heroes      XP +1% up to +50% experience for that hero.
+                  Quest heroes      XP +3% up to +100% experience for that hero.
                   GAUNTLET IV       for each hero, in GAUNTLET IV's Quest: HEAL RING
                                     (always worn: no damage from the Fire tower's tiles
-                                    and no health countdown), NO STREAM (the Wind
-                                    tower's stream tiles), NO NO-SHOT and NO NO-MAGIC
-                                    (those tiles do nothing to you), NO CONFUSE (the
-                                    Castle's tiles; shown once you have held the
-                                    DEFEND ORB).
-                  GAUNTLET III      UNLOCKED CHESTS (3M): in GAUNTLET III's Quest, locked
+                                    and no health countdown; shown once any hero has
+                                    finished the Fire tower), NO NO-SHOT and NO
+                                    NO-MAGIC (those tiles do nothing to you), NO
+                                    CONFUSE (the Castle's tiles; shown once you have
+                                    held the DEFEND ORB). NO SLOW, NO SLIP and NO
+                                    STREAM (the Earth, Water and Wind towers' tiles)
+                                    are shown once any hero has finished that tower.
+                                    Top gear (50M each): once that hero has held its
+                                    best weapon, shield or armor (e.g. the Warrior's
+                                    MJOLLNIR, BLAST KNUCKLE, DRAUPNIR; the weapon is the
+                                    Castle merchant's), every new Quest starts with it
+                                    (GAUNTLET III and IV, also in the Ultimate Challenge).
+                  GAUNTLET III      UNLOCKED CHESTS (10M): in GAUNTLET III's Quest, locked
                                     chests open without a key, and no key is used.
                   ULTIMATE CHALLENGE  GAUNTLET III and IV: offered after finishing that
                                     Quest with all four heroes. Once bought, switch it
                                     on in the Quest's Options ("Locked" until then).
                                     While on: no shop upgrades, health locked to 750
                                     (GAUNTLET III) or 2000 (GAUNTLET IV), no equipment
-                                    and no experience.
+                                    (except bought top gear) and no experience.
                   ZOOM OUT          Arcade and Quest upgrades: 5% to 75% (6.25M, +250K a
                                     step), then SEE ENTIRE MAP (25M). The play area shows
                                     more of the maze, and everything in that bigger view
@@ -609,6 +663,68 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 Deeper Dungeons) play Gauntlet 4's Treasure Room music; the next maze
                 brings the level tune back. Needs gauntlet2_levels.bin and gauntlet3_levels.bin
                 next to ghost.exe.
+
+  CPU opponent  BATTLE with only one controller: a computer player joins as player 2
+                (it presses Start on the select-player screen after you). It shoots its
+                way out of its start box, finds a way to you (through teleporters too),
+                lines up its shots, sidesteps shots coming at it, and drinks a potion
+                when it is low and you are close. With two controllers, no CPU joins.
+                Offline only for now.
+                Difficulty: the 4th line of the BATTLE menu, "CPU: Medium" -- choose it
+                to switch Easy / Medium / Hard (remembered next time).
+                  Easy    slower to react, rarely dodges, short bursts, needs a near-
+                          perfect line, never uses potions.
+                  Medium  the first version.
+                  Hard    reacts twice as fast, almost always dodges, long bursts,
+                          shoots at slight angles, uses potions up close, and goes
+                          for food when hurt.
+                Shop points (Battle, also online): the last hero standing in a round gets
+                100,000 against another player, or 25K / 50K / 100K against the
+                Easy / Medium / Hard CPU. Winning the whole match (the highest total
+                score after the last round) adds 250,000 against people, or 50K /
+                100K / 200K against the Easy / Medium / Hard CPU.
+                Online, each player's points go to their own computer's shop.
+
+  Horde Mode    BATTLE menu, 4th line "Horde Mode": everyone teams up against endless
+                waves of monsters in one of the Battle arenas (its exits are walled up,
+                the start boxes open). Play joins and health work as in Arcade: press
+                Start to join, any time. Each wave is bigger: ghosts and grunts first,
+                then demons, lobbers and sorcerers, stronger monsters later, and a
+                Death every 3rd wave from wave 6. Clearing a wave leaves food (and a
+                potion every 3rd wave). Monsters only appear where the heroes can get
+                to (never in sealed rooms); ones left out of sight for 10 seconds, or
+                cut off, come back into view. A hero who falls stays out; when
+                everyone is down the game is over -- no continue. Your best wave is
+                remembered. Shop upgrades are switched off here; instead each cleared
+                wave pays shop points to every hero still standing: 10,000 x the wave
+                (wave 1 10K, wave 5 50K, wave 10 100K ...). The side panel is laid out
+                like Battle's, with WAVE n where Battle shows ROUND n, and the
+                GAUNTLET 4 logo. Works online too: the host
+                picks Horde Mode on the BATTLE menu and everyone plays together; each
+                player's shop points go to their own computer's shop.
+
+  My Mazes      Make your own mazes (Arcade mode). On the SELECT GAME screen choose
+                MY MAZES, then MAZE EDITOR (or PLAY MY MAZES to play the ones you
+                made, in order, as their own level set). Join with a hero as usual;
+                the whole maze is then shown, and the panel on the right shows every
+                piece you can place, in groups (walls, maze, items, monsters,
+                generators), each the size it has on the map. The yellow frame marks
+                the chosen piece.
+                  Mouse     left button puts the chosen piece (hold it to draw),
+                            right button erases (back to floor); click a piece in
+                            the panel to choose it
+                  D-pad     choose a piece in the panel
+                  C         switch the D-pad to a cursor on the maze and back (for
+                            playing without a mouse): then A puts the piece (hold A
+                            and move to draw a line) and B erases
+                  Start     the editor menu: TEST PLAY (play it; Start -> BACK TO
+                            EDITOR returns), SAVE, PREV / NEXT / NEW MAZE, the wall
+                            and floor look and colour by name (left / right: e.g.
+                            BIG BRICK, BUSHES; FLAGSTONES, WOOD GRAIN), SAVE + EXIT
+                TEST PLAY also shows the whole maze. A dragon you place is always
+                there (in the Gauntlet II mazes dragons come from level 12 on).
+                Mazes are kept in mymazes.txt next to ghost.exe (up to 100). They
+                use Gauntlet II pieces; Gauntlet 4 pieces will come later.
 
   Sound effects In the Gauntlet II mazes the arcade's own sound effects play for the things
                 Gauntlet 4 has no sound for: the dragon's head struck (a new pitch each
@@ -783,7 +899,9 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                    The music changes only when you enter or leave a
                                    treasure or secret room.
                   g2_attract.mp3   the Gauntlet II attract screens.
-                Each MP3 loops. --nomusic turns all music off, MP3s included.
+                Each MP3 loops, except the tunes the game plays only once (g4_00,
+                g4_01 .. g4_04, g4_10, g4_11): those play once, as the game's own do.
+                --nomusic turns all music off, MP3s included.
                 Clean Gauntlet 4 music without recording anything: in the launcher,
                 choose "Build the data files" once (the music takes about 5 minutes,
                 no window; the launcher shows how far it is). It plays every
@@ -809,12 +927,13 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 jumps to another spot every 5 seconds (it blinks just before).
                 Arcade colours work here too, with Gauntlet II's own floor and wall
                 colours for every maze.
-                Secret tricks and secret rooms: from level 7 each maze hides a
-                "secret trick" (exit while you are IT, save your super shots, don't
-                shoot the food, touch acid, fight Death, ...). Do it and the next level
-                is one of Gauntlet II's two secret rooms: collect treasure against the
-                clock -- when the room's condition is met the walls turn into exits --
-                and get out in time for a bonus. With 2+ players, collecting treasure
+                Secret tricks and secret rooms: from level 7, about one maze in 64
+                hides a "secret trick" (exit while you are IT, save your super shots,
+                don't shoot the food, touch acid, fight Death, ...). Do it and the next
+                level is one of Gauntlet II's two secret rooms, as the arcade has them:
+                find the one exit within 99 seconds (the time left shows in each
+                player's part of the panel). Getting out pays 5,000 points and
+                250,000,000 shop points, in any mode. With 2+ players, collecting treasure
                 raises your score multiplier (and lowers the others').
                 (Gauntlet 4's own countdown treasure rooms are off in this mode.)
 

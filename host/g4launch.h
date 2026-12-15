@@ -1,7 +1,7 @@
 /* g4launch.h -- the launcher (see g4launch.cpp) */
 #ifndef G4LAUNCH_H
 #define G4LAUNCH_H
-#define GHOST_VERSION "0.2.2"          /* shown in the launcher and window titles, and by --version */
+#define GHOST_VERSION "0.2.3"          /* shown in the launcher and window titles, and by --version */
 #include <stdint.h>
 #include <stddef.h>
 #ifdef __cplusplus

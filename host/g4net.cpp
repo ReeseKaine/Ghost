@@ -60,7 +60,7 @@ uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];   /* shop upgrades: ours (se
 
 enum { M_HELLO = 1, M_WELCOME, M_INPUT, M_FRAME, M_HASH, M_DESYNC, M_REFUSE, M_PING, M_PONG,
        L_HELLO = 16, L_WANT, L_STATE, L_GO };       /* the lobby (lobby_*) */
-enum { VERSION = 14, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02); 10: zoomed camera follows freely (2026-12-04); 11: player cameras (host option, shop byte SB_ULT bit 5); 12: a data byte per player per frame (loaded saves); 13: shop byte SB_HP = COIN MULTIPLIER level, G2 thief/rule fixes (2026-12-05); 14: v0.2.2 (GIII Music option, Orb chamber, loaded saves) */
+enum { VERSION = 16, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02); 10: zoomed camera follows freely (2026-12-04); 11: player cameras (host option, shop byte SB_ULT bit 5); 12: a data byte per player per frame (loaded saves); 13: shop byte SB_HP = COIN MULTIPLIER level, G2 thief/rule fixes (2026-12-05); 14: v0.2.2 (GIII Music option, Orb chamber, loaded saves); 15: 36 shop bytes: best gear; GIV tower memory in loaded saves; 16: v0.2.3 release (Battle CPU, Horde online, Battle points) */
 
 int net_active, net_player, net_players, net_delay = 4, net_teamplayer;
 int net_delay_fixed;                          /* --delay given: no automatic delay */

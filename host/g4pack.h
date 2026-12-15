@@ -23,6 +23,7 @@ void pack_dump_open(const char *dir);
 void pack_dump(uint32_t key, const uint8_t *pattern, const uint32_t pal_rgb[16]);
 int  pack_has(uint32_t key);                             /* a tile or sprite picture with that key exists */
 int  pack_build_upscaled(const uint8_t *rom, size_t n, const char *dir, const char *progress);   /* g4upscale.cpp */
+int  pack_zip_folder(const char *dir, const char *zip, char *msg, size_t msgn);   /* a pack folder -> one checked zip; files or -1 */
 #ifdef __cplusplus
 }
 #endif

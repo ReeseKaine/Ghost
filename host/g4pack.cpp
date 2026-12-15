@@ -49,7 +49,7 @@ int pack_frame_ticks = 8;
 int pack_palette;                                       /* "colours = palette": pictures by shape, coloured by the game (above) */
 static char pack_dir[1200], dump_dir[1200];
 int pack_dumping;
-typedef struct { uint32_t key; int kind, loaded, w, h; uint8_t *rgba; long boff; uint32_t blen; } entry_t;   /* boff >= 0: in pictures.bin */
+typedef struct { uint32_t key; int kind, loaded, w, h; uint8_t *rgba; long boff; uint32_t blen; long zm; } entry_t;   /* zm >= 0: zip member */   /* boff >= 0: in pictures.bin */
 static uint8_t *bundle; static size_t bundle_n;          /* pictures.bin (see pack_open) */   /* kind: PACK_TILE / SPRITE / PIC */
 static entry_t *entries; static int n_entries;
 /* Per entry: 0 not loaded, 1 being loaded, 2 done (rgba set or NULL). Pictures used to be read and decoded the first
@@ -80,42 +80,213 @@ static int cmp_entry(const void *a, const void *b)
 }
 static const char *KIND_FMT[4] = {"tile_%08x.png", "sprite_%08x.png", "g2pic_%02u.png", "attract_%08x.png"};
 
+/* ZIPPED PACKS (user 2026-12-10: "re-pack the HD packs into zips ... to save space"): packs/<name>.zip holds the same
+   files (at its top or in one folder; members count by their name). The XBLA pack is 42,719 small files = 18 MB of
+   data but ~169 MB on disk (4 KB clusters); one zip is ~18 MB and opens faster. The zip is read into memory once and
+   indexed; members are stored (pack_zip_folder writes them so: PNGs are compressed already) or deflated (other zip
+   tools) -- both work. A folder of the same name wins (that is the one being drawn in). Zip64 (65,535+ files) too. */
+typedef struct { const char *name; unsigned nl; uint64_t off, csize, usize; unsigned method; uint32_t crc; } zmem_t;
+static uint8_t *zbuf; static size_t zbuf_n; static zmem_t *zmem; static long n_zmem;
+static unsigned zr16(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
+static uint32_t zr32(const uint8_t *p) { return zr16(p) | (uint32_t)zr16(p + 2) << 16; }
+static uint64_t zr64(const uint8_t *p) { return zr32(p) | (uint64_t)zr32(p + 4) << 32; }
+static long zip_index(const uint8_t *b, size_t n, zmem_t **out)   /* members of a zip in memory; -1 = not a zip */
+{
+    size_t k, e = (size_t)-1, o; uint64_t cnt, cd_off, cd_size; long m = 0; zmem_t *z;
+    if (n < 22) return -1;
+    for (k = n - 22 + 1; k-- > 0 && n - k <= 65557; ) if (zr32(b + k) == 0x06054b50) { e = k; break; }
+    if (e == (size_t)-1) return -1;
+    cnt = zr16(b + e + 10); cd_size = zr32(b + e + 12); cd_off = zr32(b + e + 16);
+    if ((cnt == 0xFFFF || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu) && e >= 20 && zr32(b + e - 20) == 0x07064b50) {
+        uint64_t e64 = zr64(b + e - 20 + 8);            /* zip64 end record */
+        if (e64 + 56 > n || zr32(b + e64) != 0x06064b50) return -1;
+        cnt = zr64(b + e64 + 32); cd_size = zr64(b + e64 + 40); cd_off = zr64(b + e64 + 48);
+    }
+    if (cd_off + cd_size > n || cnt > 10000000) return -1;
+    z = (zmem_t *)calloc(cnt ? (size_t)cnt : 1, sizeof *z);
+    if (!z) return -1;
+    for (o = (size_t)cd_off; m < (long)cnt && o + 46 <= cd_off + cd_size; ) {
+        unsigned nl = zr16(b + o + 28), xl = zr16(b + o + 30), cl = zr16(b + o + 32);
+        uint64_t cs = zr32(b + o + 20), us = zr32(b + o + 24), lo = zr32(b + o + 42); size_t x;
+        if (zr32(b + o) != 0x02014b50 || o + 46 + nl + xl + cl > n) break;
+        for (x = o + 46 + nl; x + 4 <= o + 46 + nl + xl; ) {   /* zip64 sizes / offset */
+            unsigned id = zr16(b + x), sz = zr16(b + x + 2); size_t q = x + 4;
+            if (id == 1) {
+                if (us == 0xFFFFFFFFu && q + 8 <= x + 4 + sz) { us = zr64(b + q); q += 8; }
+                if (cs == 0xFFFFFFFFu && q + 8 <= x + 4 + sz) { cs = zr64(b + q); q += 8; }
+                if (lo == 0xFFFFFFFFu && q + 8 <= x + 4 + sz) { lo = zr64(b + q); q += 8; }
+            }
+            x += 4 + sz;
+        }
+        if (lo + 30 <= n && zr32(b + lo) == 0x04034b50) {
+            uint64_t d = lo + 30 + zr16(b + lo + 26) + zr16(b + lo + 28);
+            const char *nm = (const char *)b + o + 46, *sl; unsigned ln = nl;
+            for (sl = nm + nl; sl > nm && sl[-1] != '/' && sl[-1] != '\\'; sl--) ;   /* (by its name, any folder) */
+            ln = (unsigned)(nm + nl - sl);
+            if (ln && d + cs <= n) { z[m].name = sl; z[m].nl = ln; z[m].off = d; z[m].csize = cs; z[m].usize = us;
+                z[m].method = zr16(b + o + 10); z[m].crc = zr32(b + o + 16); m++; }
+        }
+        o += 46 + nl + xl + cl;
+    }
+    *out = z;
+    return m;
+}
+static uint8_t *zmem_get(long i, size_t *len, int *owned)   /* a member's bytes (stored: in the zip itself) */
+{
+    zmem_t *z = &zmem[i];
+    *owned = 0;
+    if (z->method == 0) { *len = (size_t)z->usize; return zbuf + z->off; }
+    if (z->method == 8) { size_t got = 0; uint8_t *p = inflate_raw(zbuf + z->off, (size_t)z->csize, &got);
+        if (p && got == z->usize) { *len = got; *owned = 1; return p; } free(p); }
+    return NULL;
+}
+static long zmem_find(const char *name)
+{
+    long i; size_t l = strlen(name);
+    for (i = 0; i < n_zmem; i++) if (zmem[i].nl == l && !memcmp(zmem[i].name, name, l)) return i;
+    return -1;
+}
+static uint8_t *read_all(const char *path, size_t *n)   /* a whole file (NULL if none) */
+{
+    FILE *f = fopen(path, "rb"); long sz; uint8_t *b;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
+    b = (uint8_t *)malloc(sz > 0 ? (size_t)sz : 1);
+    if (!b || (sz > 0 && fread(b, 1, (size_t)sz, f) != (size_t)sz)) { free(b); fclose(f); return NULL; }
+    fclose(f); *n = (size_t)(sz > 0 ? sz : 0);
+    return b;
+}
+static int entries_cap;
+static void add_name(const char *nm0, size_t nl, long zm)   /* a pack file's name -> an entry (if it is a picture) */
+{
+    char nm[64], back[64]; unsigned key, fr; int kind;
+    if (nl == 0 || nl >= sizeof nm) return;
+    memcpy(nm, nm0, nl); nm[nl] = 0;
+    if (sscanf(nm, "tile_%8x.png", &key) == 1) kind = PACK_TILE;
+    else if (sscanf(nm, "sprite_%8x.png", &key) == 1) kind = PACK_SPRITE;
+    else if (sscanf(nm, "attract_%8x.png", &key) == 1) kind = PACK_ATTRACT;
+    else if (sscanf(nm, "g2pic_%u_%u.png", &key, &fr) == 2 && key < 0x10000 && fr < 255) {   /* a frame */
+        snprintf(back, sizeof back, "g2pic_%02u_%u.png", key, fr);
+        if (strcmp(back, nm)) return;
+        key |= (fr + 1) << 16; kind = PACK_PIC;
+        goto add;
+    }
+    else if (sscanf(nm, "g2pic_%u.png", &key) == 1) kind = PACK_PIC;
+    else return;
+    snprintf(back, sizeof back, KIND_FMT[kind], key);
+    if (strcmp(back, nm)) return;                         /* exactly the expected spelling */
+add:
+    if (n_entries == entries_cap) { entries_cap = entries_cap ? entries_cap * 2 : 256; entries = (entry_t *)realloc(entries, sizeof *entries * (size_t)entries_cap); }
+    entries[n_entries].key = key; entries[n_entries].kind = kind; entries[n_entries].loaded = 0; entries[n_entries].rgba = NULL;
+    entries[n_entries].zm = zm; n_entries++;
+}
+/* a pack folder -> one zip (stored members, sorted names, zip64 when needed); written as .part, read back and every
+   member's CRC checked, then renamed. Returns the number of files, or -1 with msg set. */
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static void zw16(FILE *f, unsigned v) { fputc((int)(v & 255), f); fputc((int)(v >> 8 & 255), f); }
+static void zw32(FILE *f, uint32_t v) { zw16(f, v & 0xFFFF); zw16(f, v >> 16); }
+static void zw64(FILE *f, uint64_t v) { zw32(f, (uint32_t)v); zw32(f, (uint32_t)(v >> 32)); }
+int pack_zip_folder(const char *dir, const char *zip, char *msg, size_t msgn)
+{
+    DIR *d; struct dirent *de; char **names = NULL, path[1400], part[1400]; int n = 0, cap = 0, i, ok = 0;
+    uint32_t *crc = NULL, *len = NULL; uint64_t *off = NULL, pos = 0, cd_start, cd_end; FILE *f;
+    if (!(d = opendir(dir))) { snprintf(msg, msgn, "No pack folder %s.", dir); return -1; }
+    while ((de = readdir(d))) {
+        FILE *t;
+        if (de->d_name[0] == '.' || strlen(de->d_name) > 200) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        { DIR *sub = opendir(path); if (sub) { closedir(sub); continue; } }   /* (files only) */
+        if (!(t = fopen(path, "rb"))) continue;
+        fclose(t);
+        if (n == cap) { cap = cap ? cap * 2 : 1024; names = (char **)realloc(names, sizeof *names * (size_t)cap); }
+        names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    if (!n) { snprintf(msg, msgn, "The pack folder is empty."); free(names); return -1; }
+    qsort(names, (size_t)n, sizeof *names, cmp_str);
+    crc = (uint32_t *)calloc((size_t)n, 4); len = (uint32_t *)calloc((size_t)n, 4); off = (uint64_t *)calloc((size_t)n, 8);
+    snprintf(part, sizeof part, "%s.part", zip);
+    if (!crc || !len || !off || !(f = fopen(part, "wb"))) { snprintf(msg, msgn, "Could not write %s.", part); goto done; }
+    for (i = 0; i < n; i++) {
+        size_t sz = 0; uint8_t *b; unsigned nl = (unsigned)strlen(names[i]);
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        if (!(b = read_all(path, &sz)) || sz >= 0xFFFFFFFFu) { free(b); fclose(f); remove(part); snprintf(msg, msgn, "Could not read %s.", names[i]); goto done; }
+        if (!crc_tab[1]) pack_key((const uint8_t *)"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 0);   /* (fills crc_tab) */
+        { uint32_t c = 0xFFFFFFFFu; size_t k; for (k = 0; k < sz; k++) c = crc_tab[(c ^ b[k]) & 255] ^ (c >> 8); crc[i] = ~c; }
+        len[i] = (uint32_t)sz; off[i] = pos;
+        zw32(f, 0x04034b50); zw16(f, 20); zw16(f, 0); zw16(f, 0); zw16(f, 0); zw16(f, 0x21);   /* stored, 1980-01-01 */
+        zw32(f, crc[i]); zw32(f, len[i]); zw32(f, len[i]); zw16(f, nl); zw16(f, 0);
+        fwrite(names[i], 1, nl, f); if (sz) fwrite(b, 1, sz, f);
+        pos += 30 + nl + sz; free(b);
+        if (pos >= 0xF0000000ull) { fclose(f); remove(part); snprintf(msg, msgn, "The pack is too big for one zip (4 GB)."); goto done; }
+    }
+    cd_start = pos;
+    for (i = 0; i < n; i++) {
+        unsigned nl = (unsigned)strlen(names[i]);
+        zw32(f, 0x02014b50); zw16(f, 20); zw16(f, 20); zw16(f, 0); zw16(f, 0); zw16(f, 0); zw16(f, 0x21);
+        zw32(f, crc[i]); zw32(f, len[i]); zw32(f, len[i]); zw16(f, nl); zw16(f, 0); zw16(f, 0); zw16(f, 0); zw16(f, 0);
+        zw32(f, 0); zw32(f, (uint32_t)off[i]); fwrite(names[i], 1, nl, f);
+        pos += 46 + nl;
+    }
+    cd_end = pos;
+    if (n >= 0xFFFF) {                                    /* zip64 end record + locator */
+        zw32(f, 0x06064b50); zw64(f, 44); zw16(f, 45); zw16(f, 45); zw32(f, 0); zw32(f, 0);
+        zw64(f, (uint64_t)n); zw64(f, (uint64_t)n); zw64(f, cd_end - cd_start); zw64(f, cd_start);
+        zw32(f, 0x07064b50); zw32(f, 0); zw64(f, cd_end); zw32(f, 1);
+    }
+    zw32(f, 0x06054b50); zw16(f, 0); zw16(f, 0); zw16(f, n >= 0xFFFF ? 0xFFFF : (unsigned)n); zw16(f, n >= 0xFFFF ? 0xFFFF : (unsigned)n);
+    zw32(f, (uint32_t)(cd_end - cd_start)); zw32(f, (uint32_t)cd_start); zw16(f, 0);
+    if (fclose(f)) { remove(part); snprintf(msg, msgn, "Could not finish %s (disk full?).", part); goto done; }
+    {   size_t zn = 0; uint8_t *zb = read_all(part, &zn); zmem_t *zm = NULL; long m = zb ? zip_index(zb, zn, &zm) : -1, k; int bad = m != n;
+        for (k = 0; k < m && !bad; k++) {                /* read back: every member's name, length and CRC */
+            uint32_t c = 0xFFFFFFFFu; uint64_t q;
+            if (zm[k].method || zm[k].usize != len[k] || zm[k].nl != strlen(names[k]) || memcmp(zm[k].name, names[k], zm[k].nl)) { bad = 1; break; }
+            for (q = 0; q < zm[k].usize; q++) c = crc_tab[(c ^ zb[zm[k].off + q]) & 255] ^ (c >> 8);
+            if (~c != crc[k]) bad = 1;
+        }
+        free(zm); free(zb);
+        if (bad) { remove(part); snprintf(msg, msgn, "The zip did not check out; nothing changed."); goto done; }
+    }
+    remove(zip);
+    if (rename(part, zip)) { snprintf(msg, msgn, "Could not rename %s.", part); goto done; }
+    ok = 1;
+    snprintf(msg, msgn, "Packed %d files into the zip and checked it.", n);
+done:
+    for (i = 0; i < n; i++) free(names[i]);
+    free(names); free(crc); free(len); free(off);
+    return ok ? n : -1;
+}
+
 int pack_open(const char *base, const char *name)
 {
-    char path[1400], line[256]; FILE *f; DIR *d; struct dirent *de; int cap = 0, k;
+    char path[1400], line[256]; FILE *f; DIR *d; struct dirent *de; int cap = 0, k, zipped = 0; uint8_t *txt = NULL; size_t txt_n = 0; int txt_own = 0;
     snprintf(pack_dir, sizeof pack_dir, "%spacks/%s", base, name);
     pack_scale = 1;
-    snprintf(path, sizeof path, "%s/pack.txt", pack_dir);
-    if ((f = fopen(path, "r"))) {
-        while (fgets(line, sizeof line, f)) {
+    (void)cap;
+    if (!(d = opendir(pack_dir))) {                      /* no folder: packs/<name>.zip */
+        snprintf(path, sizeof path, "%s.zip", pack_dir);
+        if (!(zbuf = read_all(path, &zbuf_n)) || (n_zmem = zip_index(zbuf, zbuf_n, &zmem)) < 0) {
+            fprintf(stderr, "pack: %s not found\n", pack_dir); free(zbuf); zbuf = NULL; n_zmem = 0; pack_scale = 0; return 0; }
+        zipped = 1;
+    }
+    if (zipped) { long i = zmem_find("pack.txt"); if (i >= 0) txt = zmem_get(i, &txt_n, &txt_own); }
+    else { snprintf(path, sizeof path, "%s/pack.txt", pack_dir); if ((txt = read_all(path, &txt_n))) txt_own = 1; }
+    if (txt) {
+        size_t a = 0, b;
+        while (a < txt_n) {
             int s;
+            for (b = a; b < txt_n && txt[b] != '\n'; b++) ;
+            snprintf(line, sizeof line, "%.*s", (int)(b - a < sizeof line - 1 ? b - a : sizeof line - 1), (const char *)txt + a);
             if (sscanf(line, " scale = %d", &s) == 1 && s >= 1 && s <= 8) pack_scale = s;
             if (sscanf(line, " frame_ticks = %d", &s) == 1 && s >= 1 && s <= 600) pack_frame_ticks = s;
             if (strstr(line, "colours") && strstr(line, "palette")) pack_palette = 1;
+            a = b + 1;
         }
-        fclose(f);
+        if (txt_own) free(txt);
     }
-    if (!(d = opendir(pack_dir))) { fprintf(stderr, "pack: %s not found\n", pack_dir); pack_scale = 0; return 0; }
-    while ((de = readdir(d))) {
-        unsigned key, fr; int kind; char back[64];
-        if (sscanf(de->d_name, "tile_%8x.png", &key) == 1) kind = PACK_TILE;
-        else if (sscanf(de->d_name, "sprite_%8x.png", &key) == 1) kind = PACK_SPRITE;
-        else if (sscanf(de->d_name, "attract_%8x.png", &key) == 1) kind = PACK_ATTRACT;
-        else if (sscanf(de->d_name, "g2pic_%u_%u.png", &key, &fr) == 2 && key < 0x10000 && fr < 255) {   /* a frame */
-            snprintf(back, sizeof back, "g2pic_%02u_%u.png", key, fr);
-            if (strcmp(back, de->d_name)) continue;
-            key |= (fr + 1) << 16; kind = PACK_PIC;
-            goto add;
-        }
-        else if (sscanf(de->d_name, "g2pic_%u.png", &key) == 1) kind = PACK_PIC;
-        else continue;
-        snprintf(back, sizeof back, KIND_FMT[kind], key);
-        if (strcmp(back, de->d_name)) continue;           /* exactly the expected spelling */
-    add:
-        if (n_entries == cap) { cap = cap ? cap * 2 : 256; entries = (entry_t *)realloc(entries, sizeof *entries * (size_t)cap); }
-        entries[n_entries].key = key; entries[n_entries].kind = kind; entries[n_entries].loaded = 0; entries[n_entries].rgba = NULL; n_entries++;
-    }
-    closedir(d);
+    if (zipped) { long i; for (i = 0; i < n_zmem; i++) add_name(zmem[i].name, zmem[i].nl, i); }
+    else { while ((de = readdir(d))) add_name(de->d_name, strlen(de->d_name), -1); closedir(d); }
+    cap = entries_cap;
     for (k = 0; k < n_entries; k++) entries[k].boff = -1;
     qsort(entries, (size_t)n_entries, sizeof *entries, cmp_entry);
     /* pictures.bin: many palette-pack pictures in one file (g4upscale.cpp writes it): "G4PB", u32 version 1, u32 count,
@@ -123,10 +294,14 @@ int pack_open(const char *base, const char *name)
        squared bytes, one per pixel: 0xFF see-through, 0xFE shadow, else colour number (low 4 bits) + shade step (high:
        0-4, 2 = as is). A PNG of the same name wins. */
     snprintf(path, sizeof path, "%s/pictures.bin", pack_dir);
-    if ((f = fopen(path, "rb"))) {
-        long sz; fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
-        free(bundle); bundle = (uint8_t *)malloc((size_t)sz > 0 ? (size_t)sz : 1); bundle_n = 0;
-        if (bundle && sz > 12 && fread(bundle, 1, (size_t)sz, f) == (size_t)sz && !memcmp(bundle, "G4PB", 4)) {
+    free(bundle); bundle = NULL; bundle_n = 0;
+    if (zipped) { long i = zmem_find("pictures.bin"); size_t bn = 0; int own = 0; uint8_t *p = i >= 0 ? zmem_get(i, &bn, &own) : NULL;
+        if (p) { bundle = (uint8_t *)malloc(bn ? bn : 1); if (bundle) { memcpy(bundle, p, bn); bundle_n = bn; } if (own) free(p); } }
+    else bundle = read_all(path, &bundle_n);
+    f = NULL;
+    {
+        long sz = (long)bundle_n;
+        if (bundle && sz > 12 && !memcmp(bundle, "G4PB", 4)) {
             uint32_t cnt, i, n_png = (uint32_t)n_entries; bundle_n = (size_t)sz;
             #define LE32(o) ((uint32_t)bundle[o] | (uint32_t)bundle[(o) + 1] << 8 | (uint32_t)bundle[(o) + 2] << 16 | (uint32_t)bundle[(o) + 3] << 24)
             cnt = LE32(8);
@@ -140,14 +315,15 @@ int pack_open(const char *base, const char *name)
                 if (dup) continue;
                 if (n_entries == cap) { cap = cap ? cap * 2 : 256; entries = (entry_t *)realloc(entries, sizeof *entries * (size_t)cap); }
                 entries[n_entries].key = key; entries[n_entries].kind = (int)kind; entries[n_entries].loaded = 0; entries[n_entries].rgba = NULL;
-                entries[n_entries].boff = (long)off; entries[n_entries].blen = len; n_entries++;
+                entries[n_entries].boff = (long)off; entries[n_entries].blen = len; entries[n_entries].zm = -1; n_entries++;
             }
             #undef LE32
             qsort(entries, (size_t)n_entries, sizeof *entries, cmp_entry);
         }
-        fclose(f);
+        entries_cap = cap;
     }
-    fprintf(stderr, "pack: %s, scale %d, %d pictures\n", name, pack_scale, n_entries);
+    (void)f;
+    fprintf(stderr, "pack: %s%s, scale %d, %d pictures\n", name, zipped ? " (zip)" : "", pack_scale, n_entries);
     est = new std::atomic<unsigned char>[n_entries > 0 ? n_entries : 1]();
     for (k = 0; k < n_entries; k++) est[k].store(0);
 #ifdef G4_SDL
@@ -194,7 +370,10 @@ static void entry_load(entry_t *e, int kind, uint32_t key, int w, int h)
         if (kind == PACK_PIC && (key >> 16)) snprintf(fn, sizeof fn, "g2pic_%02u_%u.png", key & 0xFFFF, (key >> 16) - 1);
         else snprintf(fn, sizeof fn, KIND_FMT[kind], key);
         snprintf(path, sizeof path, "%s/%s", pack_dir, fn);
-        p = stbi_load(path, &iw, &ih, &n, 4);
+        if (e->zm >= 0) { size_t zl = 0; int own = 0; const uint8_t *zb = zmem_get(e->zm, &zl, &own);
+            p = zb && zl < 0x7FFFFFFF ? stbi_load_from_memory(zb, (int)zl, &iw, &ih, &n, 4) : NULL;
+            if (own) free((void *)zb); }
+        else p = stbi_load(path, &iw, &ih, &n, 4);
         if (p && iw == w * pack_scale && ih == h * pack_scale) e->rgba = p;
         else if (p) { stbi_image_free(p); fprintf(stderr, "pack: %s is %dx%d, not %dx%d -- skipped\n", path, iw, ih, w * pack_scale, h * pack_scale); }
     }

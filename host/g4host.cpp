@@ -933,6 +933,24 @@ static uint8_t controller_held(SDL_Gamepad *g)
     return h;
 }
 
+static int ed_pic_to_cell(float u, float v, int *cx, int *cy);   /* (after zoom_frame) */
+static int ed_pic_width(void);
+static SDL_FRect picture_rect(int pw, int ph);
+static int ed_pick_at(float u, float v);                 /* (the picker's grid under the mouse: piece, or -1) */
+static void ed_mouse(void)                               /* the cell under the mouse and its buttons, to g4mods */
+{
+    float mx, my, u, v; SDL_MouseButtonFlags b; SDL_FRect d; int cx, cy, k; static int lastb;
+    if (!mods_editor_on() || !ed_pic_width() || SDL_GetMouseFocus() != win || getenv("G4HIDDEN")) { mods_editor_mouse(-1, -1, 0); return; }
+    b = SDL_GetMouseState(&mx, &my);
+    SDL_RenderCoordinatesFromWindow(ren, mx, my, &mx, &my);
+    d = picture_rect(ed_pic_width(), 224);
+    u = (mx - d.x) * ed_pic_width() / d.w; v = (my - d.y) * 224 / d.h;   /* game pixels on the picture */
+    if ((b & SDL_BUTTON_LMASK) && !(lastb & SDL_BUTTON_LMASK) && (k = ed_pick_at(u, v)) >= 0) mods_editor_pick(k);   /* (a click on
+                                                           the picker's grid chooses that piece) */
+    lastb = (int)b;
+    if (!ed_pic_to_cell(u, v, &cx, &cy)) { mods_editor_mouse(-1, -1, 0); return; }
+    mods_editor_mouse(cx, cy, ((b & SDL_BUTTON_LMASK) ? 1 : 0) | ((b & SDL_BUTTON_RMASK) ? 2 : 0));
+}
 static void window_input(void)
 {
     SDL_Event ev; const bool *k; uint8_t h; int i;
@@ -950,6 +968,7 @@ static void window_input(void)
         if (ev.type == SDL_EVENT_GAMEPAD_ADDED) controller_open(ev.gdevice.which);
         if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) controller_close(ev.gdevice.which);
     }
+    ed_mouse();
     k = SDL_GetKeyboardState(NULL);
     if (text_active) k = NULL;                          /* (the keyboard is typing) */
     h = 0;
@@ -1232,12 +1251,14 @@ static int pause_menu_applies(void)
 
 /* RESUME, [COLOURS when arcade_colours.txt was found,] MUSIC, SONGS (the music set, left / right), EFFECTS, VOICE
    (volumes 0-10, left / right; saved to launcher.cfg), EXIT TO MENU */
-enum { PM_RESUME, PM_COLOURS, PM_MUSIC, PM_SFX, PM_VOICE, PM_EXIT, PM_MSET };
-static int pm_list[7];
+enum { PM_RESUME, PM_COLOURS, PM_MUSIC, PM_SFX, PM_VOICE, PM_EXIT, PM_MSET, PM_EDITOR };
+static int pm_list[8];
+static int ed_quit_pending, ed_start_hold; /* MAZE EDITOR's SAVE + EXIT: Start held to pause, then the pause loop's exit */
 static int pm_items(void)
 {
     int n = 0;
     pm_list[n++] = PM_RESUME;
+    if (mods_editor_mode()) pm_list[n++] = PM_EDITOR;  /* (MAZE EDITOR's test play: back to editing) */
     if (n_ac) pm_list[n++] = PM_COLOURS;
     pm_list[n++] = PM_MUSIC; pm_list[n++] = PM_MSET; pm_list[n++] = PM_SFX; pm_list[n++] = PM_VOICE;
     pm_list[n++] = PM_EXIT;
@@ -1275,8 +1296,10 @@ static void pause_menu_input(void)
 {
     uint8_t all = (uint8_t)(held[0] | held[1] | held[2] | held[3]), pressed, send = 0;
     int i;
-    if (!pause_menu_applies()) { pm_active = 0; return; }
+    if (mods_editor_quit_take()) ed_quit_pending = 1;
+    if (!pause_menu_applies()) { pm_active = 0; if (ed_quit_pending && !in_pause_loop && !ed_start_hold) ed_start_hold = 8; return; }
     if (!pm_active) { pm_active = 1; pm_cursor = 0; pm_step = 0; pm_confirm = 0; pm_prev = all; }
+    if (ed_quit_pending) { ed_quit_pending = 0; pm_choice = 1; pm_step = 1; pm_confirm = 0; }   /* (straight to the exit) */
     pressed = (uint8_t)(all & ~pm_prev);
     pm_prev = all;
     if (pm_step == 0 && pm_confirm) {                    /* ARE YOU SURE?  NO / YES (NO lit first) */
@@ -1303,6 +1326,7 @@ static void pause_menu_input(void)
             else if (pressed & (P_START | P_A | P_C)) {
                 if (kind == PM_COLOURS) arcade_colours ^= 1;                           /* colours: stay */
                 else if (kind == PM_EXIT) { pm_confirm = 1; pm_yes = 0; }
+                else if (kind == PM_EDITOR) { mods_editor_resume(); pm_choice = 0; pm_step = 1; }
                 else { pm_choice = 0; pm_step = 1; }
             }
         }
@@ -1338,7 +1362,7 @@ static void logo_edit(int kind);
 static void hub_labels(void);
 static void pause_menu_draw(void)
 {
-    char item[7][32]; int n = pm_items(), h = 6 + 12 * n;
+    char item[8][32]; int n = pm_items(), h = 6 + 12 * n;
     int x, y, i, cx = 108, top = 112 - h / 2 + 30;
     if (!pm_active || pm_step) return;
     for (i = 0; i < n; i++) {
@@ -1347,6 +1371,7 @@ static void pause_menu_draw(void)
         if (k == PM_MSET) { char nm[16]; host_music_set_name(nm, 12); snprintf(item[i], sizeof item[i], i == pm_cursor ? "SONGS < %s >" : "SONGS   %s  ", nm); }
         else if (k == PM_RESUME) snprintf(item[i], sizeof item[i], "RESUME");
         else if (k == PM_EXIT) snprintf(item[i], sizeof item[i], "EXIT TO MENU");
+        else if (k == PM_EDITOR) snprintf(item[i], sizeof item[i], "BACK TO EDITOR");
         else if (k == PM_COLOURS) snprintf(item[i], sizeof item[i], "%s", arcade_colours ? "COLOURS: ARCADE" : "COLOURS: MEGA DRIVE");
         else snprintf(item[i], sizeof item[i], i == pm_cursor ? "%-7s < %2d >" : "%-7s   %2d  ", lab, v);
     }
@@ -1667,6 +1692,14 @@ static uint32_t behind_px(int y, int x, int sx, int sy, int s, uint32_t c, uint3
                                                            and the super sorcerer's tint) */
         if (lv) c = gen_shade(c, lv);
         else if (!(!(ent & 0x6000) && (ent & 0x7FF) < 52) && swin_t[y][x]) c = maroon(c); }
+    if (!(ent & 0x6000) && (ent & 0x7FF) < 52) {        /* a hero behind another sprite's square: still in its player's
+                                                           colour (user 2026-12-12: a red Wizard turned yellow beside the
+                                                           Valkyrie) */
+        int t = ent & 0x7FF, hs = t < 36 ? t / 9 : (t - 36) / 4; uint32_t rc;
+        int ex = pack_palette && slot_hero[t] && p[2] < 128;
+        int src = ex ? ((ent >> 13) & 3) * 16 + slot_lab[t][((p[0] + 8) / 17) & 15] : pix_entry(ent, swin_lxy[y][x] & 7, swin_lxy[y][x] >> 3);
+        if (hero_pack_recolour(hs, c, &rc, src, ex)) c = rc;
+    }
     return c;
 }
 /* a screen rectangle (w x h from the top-left, as just rendered) at the pack's scale into dst (dw pixels a row) at
@@ -1969,6 +2002,157 @@ static int panel_shown(void)
     }
     return 0;
 }
+/* MAZE EDITOR (g4mods.cpp ed_loop): the cursor drawn on the zoomed picture (the whole maze), and the mouse turned into
+   the cell under it. A map pixel X shows at column ((X - zmx) & 511) * pwv * s / vw of zout (zoom_frame's mapping). */
+static int ed_cell_to_out(int cx, int cy, int *x0, int *y0, int *x1, int *y1)
+{
+    int pwx = zp.pwv * zp.s, X, Y;
+    if (!zoom_on || !zout || zp.vw <= 0 || zp.vh <= 0) return 0;
+    X = (cx * 16 - (zmx < 0 ? 0 : zmx)) & 511; Y = (cy * 16 - (zmy < 0 ? 0 : zmy)) & 511;
+    *x0 = X * pwx / zp.vw; *x1 = (X + 16) * pwx / zp.vw; *y0 = Y * zo_h / zp.vh; *y1 = (Y + 16) * zo_h / zp.vh;
+    return *x0 < pwx;
+}
+static void ed_cursor_draw(void)
+{
+    int cx, cy, x0, y0, x1, y1, x, y, t, pwx = zp.pwv * zp.s; uint32_t col;
+    if (!mods_editor_cursor(&cx, &cy) || !ed_cell_to_out(cx, cy, &x0, &y0, &x1, &y1)) return;
+    t = zp.s > 2 ? zp.s / 2 : 1; col = (frame_no / 8) & 1 ? 0xFFFF40 : 0xFFFFFF;
+    for (y = y0 - t; y < y1 + t; y++) for (x = x0 - t; x < x1 + t; x++) {
+        if (y < 0 || y >= zo_h || x < 0 || x >= pwx) continue;
+        if (y >= y0 && y < y1 && x >= x0 && x < x1) continue;
+        zout[(size_t)y * zo_w + x] = col;
+    }
+}
+static int ed_pic_width(void) { return zoom_on && zout ? zo_pw : 0; }
+/* PIECE PICKER (g4mods.cpp ed_catalog): every piece's picture, copied from the catalogue maze at the full map's cell size,
+   drawn as a grid in the panel (the whole panel column is the editor's). */
+static uint32_t *ed_icons; static int ed_isz, ed_icon_n;  /* the pictures, ed_isz x ed_isz each */
+static int ed_gx0, ed_gsz, ed_gn = 0;                    /* the grid as last drawn (zout pixels) */
+static int ed_ipos[128][2];                              /* each picture's corner (zout pixels) */
+static int ed_cell_size(void)
+{
+    int x0, y0, x1, y1;
+    if (!ed_cell_to_out(1, 1, &x0, &y0, &x1, &y1)) return 0;
+    return x1 - x0 < y1 - y0 ? x1 - x0 : y1 - y0;
+}
+static void ed_capture(void)
+{
+    int n = mods_editor_pieces(), sz = ed_cell_size(), k, x, y;
+    if (sz < 4) return;
+    free(ed_icons); ed_icons = (uint32_t *)malloc(sizeof *ed_icons * (size_t)(n * sz * sz)); ed_icon_n = 0;
+    if (!ed_icons) return;
+    for (k = 0; k < n; k++) {
+        int big, cell = mods_editor_piece_cell(k, &big), cx = cell & 31, cy = cell >> 5, a0, b0, a1, b1, t0, t1;
+        if (big) { ed_cell_to_out(cx, cy - 1, &a0, &b0, &t0, &t1); ed_cell_to_out(cx + 1, cy, &t0, &t1, &a1, &b1); }
+        else ed_cell_to_out(cx, cy, &a0, &b0, &a1, &b1);
+        if (mods_editor_piece_is_start(k)) {             /* (the start: hero 1, parked on (30,30) for the catalogue -- its
+                                                           24 x 24 picture, 4 pixels left of the cell and 8 above) */
+            ed_cell_to_out(30, 30, &a0, &b0, &a1, &b1);
+            t0 = a1 - a0; a0 -= t0 / 4; a1 += t0 / 4; b0 -= (b1 - b0) / 2;
+        }
+        for (y = 0; y < sz; y++) for (x = 0; x < sz; x++) {
+            int sx = a0 + x * (a1 - a0) / sz, sy = b0 + y * (b1 - b0) / sz;
+            ed_icons[((size_t)k * sz + y) * sz + x] = sx >= 0 && sx < zo_w && sy >= 0 && sy < zo_h ? zout[(size_t)sy * zo_w + sx] : 0;
+        }
+    }
+    ed_isz = sz; ed_icon_n = n;
+}
+static void zo_text(int x, int y, const char *s, uint32_t colour, int k)   /* pm_text, k times as big, into zout */
+{
+    uint32_t table = rd8(0xFFE798) ? 0x323CE : 0x321CE;
+    for (; *s; s++, x += 8 * k) {
+        uint16_t tile = (uint16_t)(rd16(table + 2u * (uint8_t)*s) & 0x7FF);
+        int r, c2, bg = vdp.vram[tile * 32u + 31] & 15, i, j;
+        for (r = 0; r < 8; r++) for (c2 = 0; c2 < 8; c2++) {
+            uint32_t a = tile * 32u + (uint32_t)r * 4u + (uint32_t)c2 / 2u;
+            int px = (c2 & 1) ? (vdp.vram[a] & 15) : (vdp.vram[a] >> 4);
+            if (px == bg) continue;
+            for (i = 0; i < k; i++) for (j = 0; j < k; j++) {
+                int yy = y + r * k + i, xx = x + c2 * k + j;
+                if (yy >= 0 && yy < zo_h && xx >= 0 && xx < zo_w) zout[(size_t)yy * zo_w + xx] = colour;
+            }
+        }
+    }
+}
+static void ed_panel_draw(void)
+{
+    char el[32][16]; int n, i, x0, cw, kt, lh, ga = -1, x, y;
+    if (!mods_editor_on() || !zoom_on || !zout) return;
+    if (mods_editor_catalog_now()) ed_capture();
+    if (mods_editor_catalog_busy()) return;
+    if (ed_icon_n && ed_cell_size() != ed_isz && ed_cell_size() >= 4) mods_editor_catalog_request();   /* (the layout changed) */
+    x0 = zp.pwv * zp.s; cw = zo_w - x0;
+    if (cw <= 0) return;
+    kt = cw / 104 < zo_h / 224 ? cw / 104 : zo_h / 224; if (kt < 1) kt = 1;
+    lh = 9 * kt;
+    for (y = 0; y < zo_h; y++) for (x = x0; x < zo_w; x++) zout[(size_t)y * zo_w + x] = 0;
+    n = mods_editor_lines(el, 32);
+    for (i = 0; i < n; i++) if (el[i][0] == 1) ga = i;
+    for (i = 0; i < n; i++) {
+        uint32_t col = i == 0 || el[i][0] == '>' ? 0xFFE040 : 0xD0D0D0;
+        if (i == ga) continue;
+        y = ga < 0 || i < ga ? 4 * kt + i * lh : zo_h - (n - i) * lh - 2 * kt;
+        zo_text(x0 + (cw - 104 * kt) / 2, y, el[i], col, kt);
+    }
+    ed_gn = 0;
+    if (ga >= 0 && ed_icon_n) {                          /* the grid: every piece at the map's own size (smaller if it must),
+                                                           in groups, each under its name */
+        int gy0 = 4 * kt + ga * lh + 2 * kt, gy1 = zo_h - (n - 1 - ga) * lh - 6 * kt, sz = ed_isz, gap, p, cols, sel = mods_editor_piece_now(), k;
+        int hk = kt > 1 ? kt - 1 : 1, hh = 9 * hk + 2, h, col, row, yy;   /* (the group names: a size smaller) */
+        const char *nm;
+        for (;;) {                                       /* (the height: rows of pictures + the names) */
+            gap = sz / 5 > 2 ? sz / 5 : 2; p = sz + gap;
+            cols = (cw - 4 * kt + gap) / p; if (cols < 1) cols = 1;
+            for (h = 0, col = cols, k = 0; k < ed_icon_n; k++) {
+                mods_editor_section(k, &nm);
+                if (nm) { h += hh + (k ? gap * 2 : 0) + p; col = 0; }
+                else if (col == cols) { col = 0; h += p; }
+                col++;
+            }
+            if (h <= gy1 - gy0 || sz <= 4) break;
+            sz--;
+        }
+        ed_gx0 = x0 + (cw - (cols * p - gap)) / 2; ed_gsz = sz; ed_gn = ed_icon_n;
+        mods_editor_set_cols(cols);
+        for (yy = gy0, row = -1, col = cols, k = 0; k < ed_icon_n && k < 128; k++) {
+            int bx, by, t = gap / 2 > 1 ? gap / 2 : 1;
+            mods_editor_section(k, &nm);
+            if (nm) {                                    /* (a group: its name, then a new row) */
+                if (k) yy += p + gap * 2;
+                zo_text(ed_gx0, yy, nm, 0x60C0FF, hk); yy += hh; col = 0; row++;
+            } else if (col == cols) { col = 0; yy += p; row++; }
+            bx = ed_gx0 + col * p; by = yy;
+            ed_ipos[k][0] = bx; ed_ipos[k][1] = by;
+            mods_editor_set_pos(k, row, col);
+            col++;
+            for (y = 0; y < sz; y++) for (x = 0; x < sz; x++)
+                if (by + y < zo_h && bx + x < zo_w) zout[(size_t)(by + y) * zo_w + bx + x] = ed_icons[((size_t)k * ed_isz + y * ed_isz / sz) * ed_isz + x * ed_isz / sz];
+            if (k == sel) {                              /* the chosen piece: a blinking frame */
+                uint32_t fc = (frame_no / 8) & 1 ? 0xFFFF40 : 0xFFFFFF;
+                for (y = by - t; y < by + sz + t; y++) for (x = bx - t; x < bx + sz + t; x++) {
+                    if (y >= by && y < by + sz && x >= bx && x < bx + sz) continue;
+                    if (y >= 0 && y < zo_h && x >= x0 && x < zo_w) zout[(size_t)y * zo_w + x] = fc;
+                }
+            }
+        }
+    }
+}
+static int ed_pick_at(float u, float v)
+{
+    int zx, zy, k;
+    if (!ed_gn || !zoom_on || !zout || zo_pw <= 0) return -1;
+    zx = (int)(u * zo_w / zo_pw); zy = (int)(v * zo_h / 224);
+    for (k = 0; k < ed_gn && k < 128; k++)
+        if (zx >= ed_ipos[k][0] && zx < ed_ipos[k][0] + ed_gsz && zy >= ed_ipos[k][1] && zy < ed_ipos[k][1] + ed_gsz) return k;
+    return -1;
+}
+static int ed_pic_to_cell(float u, float v, int *cx, int *cy)   /* game pixels on the picture -> the maze cell */
+{
+    int X, Y;
+    if (!zoom_on || !zout || zp.vw <= 0 || u < 0 || v < 0 || u >= zp.pwv || v >= 224) return 0;
+    X = ((int)(u * zp.vw / zp.pwv) + (zmx < 0 ? 0 : zmx)) & 511; Y = ((int)(v * zp.vh / 224) + (zmy < 0 ? 0 : zmy)) & 511;
+    *cx = X / 16; *cy = Y / 16; return 1;
+}
 static int zoom_frame(void)                              /* 1 = fb_hd holds the zoomed frame */
 {
     static uint32_t keep[224][320];
@@ -2161,7 +2345,14 @@ picture:
     }
     for (y = 0; y < zo_h; y++) for (x = pwv * s; x < zo_w; x++) {
         int gx = x / s, fy = y / s; uint32_t c;
-        if (!compact) {                           /* the panel */
+        if (compact && mods_editor_on()) {                /* MAZE EDITOR: its panel text (drawn into fb's panel) as a
+                                                           plain copy -- the bands below cut its lines apart (user
+                                                           screenshot 2026-12-11) */
+            int cw = zo_w - pwv * s, k2 = cw / (W - pw) < zo_h / 224 ? cw / (W - pw) : zo_h / 224, sx, sy2;
+            if (k2 < 1) k2 = 1;
+            sx = (x - pwv * s) / k2; sy2 = y / k2;
+            c = sx < W - pw && sy2 < 224 ? fb[sy2][pw + sx] : 0;
+        } else if (!compact) {                           /* the panel */
             int px = pw + (gx - pwv);
             c = pk ? fb_hd[(size_t)y * hd_w + px * s + x % s] : fb[fy][px];
         } else {                                         /* the compact panel: the game's own panel at half size, in
@@ -2333,8 +2524,10 @@ static void run_frame(void)
     }
     for (k = 0; k < npresses; k++)
         if (frame_no >= presses[k].from && frame_no <= presses[k].to) held[presses[k].player] |= (uint8_t)presses[k].button;
+    if (ed_start_hold > 0) { if (ed_start_hold > 4) held[0] |= P_START; ed_start_hold--; }   /* (Start down 4 frames, up 4) */
     mods_online = net_active;
     if (net_active) { int k; pad2_present = 0; for (k = 0; k < net_players; k++) if (net_seat[k] == 1) pad2_present = 1; }   /* online: the same on every copy */
+    else if (mods_cpu_active()) { held[1] = mods_cpu_buttons(); pad2_present = 1; }   /* CPU OPPONENT: its "pad" on port 2 */
     else if (held[1]) pad2_present = 1;                  /* stays once seen */
 #ifdef G4_SDL
     else if (use_window && ctl[1]) pad2_present = 1;     /* a second gamepad */
@@ -2408,6 +2601,21 @@ static void run_frame(void)
             pm_text(x0, 21, b, 0xFFE040);
         }
     }
+    if (mods_editor_on()) {                             /* MAZE EDITOR: its text in the panel */
+        char el[24][16]; int n = mods_editor_lines(el, 24), k2, x, y;
+        for (y = 0; y < 224; y++) for (x = 216; x < 320; x++) fb[y][x] = 0;
+        for (k2 = 0; k2 < n; k2++) if (el[k2][0] != 1) pm_text(216, 6 + 9 * k2, el[k2], k2 == 0 ? 0xFFE040 : el[k2][0] == '>' ? 0xFFE040 : 0xD0D0D0);
+    }
+    if (panel_shown() && rd16(0xFFE838) <= 3) {         /* SECRET ROOM: the time left in each player's part of the panel
+                                                           (its empty last row; user 2026-12-12) */
+        int p2; char t[16];
+        for (p2 = 0; p2 < 4; p2++) {
+            int sec = mods_room_seconds(p2);
+            if (sec < 0) continue;
+            snprintf(t, sizeof t, "TIME %2d", sec);
+            pm_text(216 + (104 - 56) / 2, (5 * p2 + 9) * 8, t, sec < 10 ? 0xFF4040 : 0xFFFFFF);
+        }
+    }
     {   const char *ml = mods_map_label();               /* MAP LABEL: the maze shown, in the panel's empty bottom-right
                                                             corner (display only) */
         if (ml[0] && panel_shown() && rd16(0xFFE838) <= 3) {
@@ -2423,6 +2631,8 @@ static void run_frame(void)
         if (pack_info_on) pack_frame();                    /* graphics pack picture / tile dump */
         if (prof) b = wall_ms();
         zoom_on = zoom_frame();                             /* ZOOM: the wider view of the play area */
+        ed_cursor_draw();                                   /* MAZE EDITOR: the cursor on it */
+        ed_panel_draw();                                    /* ... and the panel: its text and the piece picker */
         if (prof) {
             c2 = wall_ms();
             t_pack += b - a; t_zoom += c2 - b;
@@ -2452,7 +2662,7 @@ static void run_frame(void)
                     (vdp.reg[1] & 0x40) ? "on" : "off", vdp.reg[7], vdp.cram[vdp.reg[7] & 0x3F]);
         if (getenv("G4VDPDEBUG")) { int r; fprintf(stderr, "regs"); for (r = 0; r < 24; r++) fprintf(stderr, " %02X", vdp.reg[r]); fprintf(stderr, "\n"); }
     }
-    if (use_window) window_present();
+    if (use_window && !mods_editor_catalog_busy()) window_present();   /* (not the editor's catalogue frames) */
     if (getenv("G4CRAMDUMP") && atol(getenv("G4CRAMDUMP")) == frame_no) {   /* test aid: the 64 colours at that frame */
         int i; for (i = 0; i < 64; i++) fprintf(stderr, "cram %2d %06X%s", i, rgb(vdp.cram[i]), i % 4 == 3 ? "\n" : "  ");
     }
@@ -2744,6 +2954,8 @@ int main(int argc, char **argv)
     net_fine_timing();                                   /* (Windows: sleeps of 1 ms, not 15.6; see g4net.cpp) */
     if (argc == 2 && !strcmp(argv[1], "--version")) { printf("Ghost %s\n", GHOST_VERSION); return 0; }
     if (argc == 4 && !strcmp(argv[1], "--music-wav")) return music_to_wav(argv[2], argv[3]);   /* no ROM needed */
+    if (argc == 4 && !strcmp(argv[1], "--zip-pack")) {      /* a pack folder -> one zip (g4pack.cpp); no ROM needed */
+        char m[300]; int r = pack_zip_folder(argv[2], argv[3], m, sizeof m); fprintf(stderr, "%s\n", m); return r < 0; }
     if (argc == 3 && !strcmp(argv[1], "--scan")) return launch_scan_cli(argv[2]);              /* launcher: ROM finder */
     if (argc == 4 && !strcmp(argv[1], "--build-mazes")) {   /* data step (test): arcade_g2.json from a ROM folder */
         static launch_roms r; launch_scan(argv[2], &r);

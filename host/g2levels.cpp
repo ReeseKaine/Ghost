@@ -274,6 +274,33 @@ int data_g2_levels(const launch_roms *r, const char *out_path)
     return ok;
 }
 
+/* ------------------------------------------------------------------ MY MAZES (user 2026-12-11: the level editor) */
+/* One maze the player made, as Gauntlet II cell codes (the arcade's own pieces; 0x3C = the dragon's cell, its
+   lower-left corner) and an 11-byte Gauntlet II header (0 secret-trick goal, 1-4 rules, 5 floor/wall pattern,
+   6 floor/wall colour), turned into a Gauntlet 4 record + extras exactly as data_g2_levels does for the arcade
+   mazes (one version: no mirroring). remap_rom = the cartridge's Arcade remap table (0x31D2E). rec needs
+   14 + 2048 bytes, ex 2 + 4 * 1026. */
+int g2_custom_record(const uint8_t *remap_rom, const uint8_t *map, const uint8_t *hdr, uint8_t *rec, size_t *reclen, uint8_t *ex, size_t *exlen)
+{
+    uint8_t gmap[1024], raw[1024]; int i, dragon = -1, e; uint32_t rules = rule_of(hdr); int cyc = (rules & 0x800) != 0;
+    memcpy(remap, remap_rom, 64);
+    remap[0x02] = 0x0B; remap[0x29] = 0x0C; remap[0x3C] = 0x15; remap[0x3D] = 0x16;
+    for (i = 0; i < 256; i++) rawof[i] = -1;
+    for (i = 0; i < 64; i++) if (rawof[remap[i]] < 0) rawof[remap[i]] = i;
+    rawof[0] = 0;
+    for (i = 0; i < 1024; i++) { gmap[i] = map[i] & 0x3F; if (gmap[i] == 0x3C) { if (dragon < 0) dragon = i; gmap[i] = 0; } else if (gmap[i] == 0x3D) gmap[i] = 0; }
+    convert_map(gmap, cyc, raw);
+    for (i = 0; i < 1024; i++) if (raw[i] == 0xFF) raw[i] = 0;   /* (a code with no raw tile: floor) */
+    header(hdr, rec); rec[0] = 'm'; rec[1] = 'y';
+    *reclen = 14 + encode(raw, rec + 14);
+    *exlen = (size_t)extras(gmap, cyc, rules, hdr[0], dragon, ex);
+    e = ex[0] << 8 | ex[1];
+    ex[2 + 4 * e] = 0; ex[3 + 4 * e] = 13; ex[4 + 4 * e] = 35; ex[5 + 4 * e] = (uint8_t)((hdr[6] >> 4) << 4 | (hdr[5] >> 4)); e++;
+    ex[2 + 4 * e] = 0; ex[3 + 4 * e] = 12; ex[4 + 4 * e] = 34; ex[5 + 4 * e] = (uint8_t)((hdr[6] & 15) << 4 | (hdr[5] & 15)); e++;
+    ex[0] = (uint8_t)(e >> 8); ex[1] = (uint8_t)e; *exlen = 2 + 4 * (size_t)e;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ GAUNTLET III (user, 2026-11-22) */
 /* gauntlet3_levels.bin: the Atari 8-bit Gauntlet's "Deeper Dungeons" disk (128 mazes) plus the 20 mazes
    of the Atari's own side-2 disk that are not arcade Gauntlet mazes, in the same G4L2 format (four mirror
