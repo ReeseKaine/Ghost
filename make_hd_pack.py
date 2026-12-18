@@ -12,10 +12,12 @@ recoloured walls, fades all keep working):
   file tile_XXXXXXXX.png / sprite_XXXXXXXX.png, XXXXXXXX = CRC32(the shape packed like a tile, 32 bytes + byte 0);
   R = shape-colour number x 17, G = shade (128 normal, more = lighter, less = darker), B 255 = a see-through shadow
   (what is behind is darkened by G/128), A < 128 = the game's own pixel.
-Usage: python3 -I make_hd_pack.py <gauntlet4.bin> <XBLA package file> <out folder, e.g. host/win/packs/xbla_hd> [--upscale]
---upscale: every other cartridge tile is enlarged too (Scale2x twice = 4x, on the colour numbers: no colours are mixed,
-so they still follow the game's palette) -- the pack then covers all of Gauntlet 4's cartridge tiles.
-Tengen's changed pixels in near-matched tiles are always enlarged with Scale2x x2 (not as 4x4 blocks).
+Usage: python3 -I make_hd_pack.py <gauntlet4.bin> <XBLA package file> <out folder, e.g. host/win/packs/xbla_hd> [--upscale] [--scale2x]
+--upscale: every other cartridge tile is enlarged too (xBR to 4x, on the colour numbers: no colours are mixed, so they
+still follow the game's palette) -- the pack then covers all of Gauntlet 4's cartridge tiles.
+Tengen's changed pixels in near-matched tiles are always enlarged the same way (not as 4x4 blocks).
+The enlarger is the game's own (host/g4upscale.cpp xbr, Hyllian's level-2 xBR corner rules; since 2026-12-16);
+--scale2x: the old one (Scale2x twice), to compare.
 The output is made from the player's own copies: never share or upload it.
 """
 import os, struct, sys, zlib
@@ -24,6 +26,7 @@ from PIL import Image
 
 rom_path, xbla_path, out = sys.argv[1:4]
 UPSCALE = "--upscale" in sys.argv[4:]
+SCALE2X = "--scale2x" in sys.argv[4:]
 rom = open(rom_path, "rb").read()
 
 # ---------------------------------------------------------------- the XBLA package (STFS "LIVE")
@@ -128,7 +131,43 @@ def scale2x(px, w):
             o = 2 * y * 2 * w + 2 * x
             out[o], out[o + 1], out[o + 2 * w], out[o + 2 * w + 1] = e0, e1, e2, e3
     return out
-def scale4x(px): return scale2x(scale2x(px, 8), 16)       # 8x8 -> 32x32
+def xbr(px, w, n):
+    """xBR (Hyllian's level-2 corner rules) on colour numbers: w x w -> wn x wn, edges repeat, no colours mixed.
+    The same as host/g4upscale.cpp xbr() (the game's Upscaled pack), so both make the same pictures."""
+    def at(x, y, r, dx, dy):
+        ex, ey = ((dx, dy), (-dy, dx), (-dx, -dy), (dy, -dx))[r]
+        x = min(max(x + ex, 0), w - 1); y = min(max(y + ey, 0), w - 1)
+        return px[y * w + x]
+    XD = lambda a, b: int(a != b)
+    out = [0] * (w * n * w * n)
+    for y in range(w):
+        for x in range(w):
+            E = px[y * w + x]; kind = [0] * 4; col = [0] * 4
+            for r in range(4):                            # the window turned so that this corner is the bottom-right one
+                B, C, D, F = at(x, y, r, 0, -1), at(x, y, r, 1, -1), at(x, y, r, -1, 0), at(x, y, r, 1, 0)
+                G, H, I = at(x, y, r, -1, 1), at(x, y, r, 0, 1), at(x, y, r, 1, 1)
+                F4, I4, H5, I5 = at(x, y, r, 2, 0), at(x, y, r, 2, 1), at(x, y, r, 0, 2), at(x, y, r, 1, 2)
+                if E == F or E == H: continue
+                e = XD(E, C) + XD(E, G) + XD(I, H5) + XD(I, F4) + 4 * XD(H, F)
+                ii = XD(H, D) + XD(H, I5) + XD(F, I4) + XD(F, B) + 4 * XD(E, I)
+                if not (e < ii and ((F != B and H != D) or (E == I and F != I4 and H != I5) or E == G or E == C)): continue
+                col[r] = F if F == H else (F if XD(E, F) <= XD(E, H) else H)
+                kind[r] = 1
+                if 2 * XD(F, G) <= XD(H, C) and E != G and D != G: kind[r] |= 2
+                if XD(F, G) >= 2 * XD(H, C) and E != C and B != C: kind[r] |= 4
+            for j in range(n):
+                for i in range(n):
+                    cu = (i + .5) / n - .5; cv = (j + .5) / n - .5; v = E
+                    for r in range(4):
+                        if not kind[r]: continue
+                        a, b = ((cu, cv), (cv, -cu), (-cu, -cv), (-cv, cu))[r]
+                        a += .5; b += .5
+                        if a + b > 1.49 or ((kind[r] & 2) and a / 2 + b > 1.01) or ((kind[r] & 4) and a + b / 2 > 1.01):
+                            v = col[r]; break
+                    out[(y * n + j) * (w * n) + x * n + i] = v
+    return out
+def scale4x(px):                                          # 8x8 -> 32x32
+    return scale2x(scale2x(px, 8), 16) if SCALE2X else xbr(px, 8, 4)
 def make_up(p, raw=False):
     """the upscaled picture of tile p (shape-colour numbers, or the cartridge's numbers when raw)"""
     lab = {v: v for v in range(16)} if raw else shape(p)[1]
