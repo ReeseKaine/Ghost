@@ -60,7 +60,7 @@ uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];   /* shop upgrades: ours (se
 
 enum { M_HELLO = 1, M_WELCOME, M_INPUT, M_FRAME, M_HASH, M_DESYNC, M_REFUSE, M_PING, M_PONG,
        L_HELLO = 16, L_WANT, L_STATE, L_GO };       /* the lobby (lobby_*) */
-enum { VERSION = 16, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02); 10: zoomed camera follows freely (2026-12-04); 11: player cameras (host option, shop byte SB_ULT bit 5); 12: a data byte per player per frame (loaded saves); 13: shop byte SB_HP = COIN MULTIPLIER level, G2 thief/rule fixes (2026-12-05); 14: v0.2.2 (GIII Music option, Orb chamber, loaded saves); 15: 36 shop bytes: best gear; GIV tower memory in loaded saves; 16: v0.2.3 release (Battle CPU, Horde online, Battle points) */
+enum { VERSION = 17, RING = 256 };       /* 2: extras (g4mods.cpp); 3: seats; 4: delay from ping; 5: shop upgrades; 6: 32 shop bytes; 7: v0.2.1 game logic (zoom generators, list cap); 8: zoomed hero box, Quest shop stats; 9: acid/IT blocking, G2 transporter sides, random wrap at full zoom (2026-12-02); 10: zoomed camera follows freely (2026-12-04); 11: player cameras (host option, shop byte SB_ULT bit 5); 12: a data byte per player per frame (loaded saves); 13: shop byte SB_HP = COIN MULTIPLIER level, G2 thief/rule fixes (2026-12-05); 14: v0.2.2 (GIII Music option, Orb chamber, loaded saves); 15: 36 shop bytes: best gear; GIV tower memory in loaded saves; 16: v0.2.3 release (Battle CPU, Horde online, Battle points); 17: 39 shop bytes: starter items, hero colours (2026-12-17) */
 
 int net_active, net_player, net_players, net_delay = 4, net_teamplayer;
 int net_delay_fixed;                          /* --delay given: no automatic delay */
@@ -196,7 +196,7 @@ static void pick_delay(int players)
             uint8_t m[5] = {M_PING}; put32(m + 1, (uint32_t)round); send_all(peer[i], m, 5); waiting |= 1 << i;
         }
         while (waiting && now_ms() - t0 < 2000) {
-            uint8_t m[160];
+            uint8_t m[256];
             idle(); pump(5);
             for (i = 1; i < players; i++)
                 while ((waiting & (1 << i)) && take(i, m))
@@ -227,7 +227,7 @@ static void sockets_init(void)
 
 void net_host(int port, int players, uint32_t rom_hash)
 {
-    sock_t ls; struct sockaddr_in a; int one = 1, joined = 1, confirmed = 0, i; uint8_t m[160], seat_of[4] = {0, 0, 0, 0}, upg_of[4][NET_UPG];
+    sock_t ls; struct sockaddr_in a; int one = 1, joined = 1, confirmed = 0, i; uint8_t m[256], seat_of[4] = {0, 0, 0, 0}, upg_of[4][NET_UPG];
     sockets_init();
     if (players < 2 || players > 4) die("--players must be 2-4");
     ls = socket(AF_INET, SOCK_STREAM, 0);
@@ -357,7 +357,7 @@ int lobby_local_addrs(char out[][16], int max)
 static void sleep_ms(int ms) { struct timeval tv; tv.tv_sec = 0; tv.tv_usec = ms * 1000; select(0, NULL, NULL, NULL, &tv); }
 void net_join(const char *host, int port, uint32_t rom_hash, int seat)
 {
-    uint8_t m[160]; int tries;
+    uint8_t m[256]; int tries;
     sockets_init();
     for (tries = 0; tries < 60 && peer[0] == BADSOCK; tries++) {   /* the host may still be restarting:
                                                                      keep trying for about 15 seconds */
@@ -407,7 +407,7 @@ static void record_hash(long frame, uint32_t h, int player)
 
 static void host_messages(void)
 {
-    uint8_t m[160]; int i;
+    uint8_t m[256]; int i;
     for (i = 1; i < 4; i++)
         while (peer[i] != BADSOCK && take(i, m)) {
             if (m[0] == M_INPUT) {
@@ -420,7 +420,7 @@ static void host_messages(void)
 
 static void client_messages(void)
 {
-    uint8_t m[160];
+    uint8_t m[256];
     while (take(0, m)) {
         if (m[0] == M_FRAME) {
             long f = (long)get32(m + 1); int k = (int)(f % RING);
@@ -532,7 +532,7 @@ int lobby_join_open(const char *host, int port, uint32_t rom_hash)   /* 1 = conn
 /* once a frame. Returns: 0 waiting, 1 GO (joiner), -1 the host refused (rom), -2 connection lost */
 int lobby_poll(void)
 {
-    uint8_t m[160]; int i;
+    uint8_t m[256]; int i;
     if (lobby_host_side) {
         int changed = 0;
         if (lobby_ls != BADSOCK) {

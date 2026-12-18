@@ -1,7 +1,7 @@
 /* g4launch.h -- the launcher (see g4launch.cpp) */
 #ifndef G4LAUNCH_H
 #define G4LAUNCH_H
-#define GHOST_VERSION "0.2.3"          /* shown in the launcher and window titles, and by --version */
+#define GHOST_VERSION "0.2.4"          /* shown in the launcher and window titles, and by --version */
 #include <stdint.h>
 #include <stddef.h>
 #ifdef __cplusplus
@@ -42,13 +42,16 @@ typedef struct {
     int music_log, dump_tiles;         /* Tools, for this start only (not saved): music_log.txt, tiles_dump */
     int frame_log;                     /* Tools, this start only: frame_log.txt (frame times, for slowdowns) */
     char rom_dir[1024], rom[1024], join[256], pack[128];   /* pack: graphics pack folder name, "" none */
+    int walls_arcade;                  /* walls=arcade: Gauntlet II walls without the 16-bit shading */
     char music_set[128];               /* music set (g4music.h): "" MP3s in "music", "original", or a folder in "music" */
 } launch_choice;
 extern const int launch_resolutions[][2]; extern const int launch_n_resolutions;
 int  launch_run(const char *base, launch_choice *ch);   /* the launcher screen; 1 = start the game */
 void launch_load_volumes(const char *base, int *music, int *sfx, int *voice);   /* from launcher.cfg, if any */
 void launch_save_volumes(const char *base, int music, int sfx, int voice);
-void launch_load_music_set(const char *base, char *out, size_t n);   /* music_set= from launcher.cfg ("" if none) */
+void launch_load_music_set(const char *base, char *out, size_t n);
+int launch_load_walls16(const char *base);                  /* walls= from launcher.cfg: 1 16-bit (default), 0 arcade */
+void launch_save_walls16(const char *base, int on);   /* music_set= from launcher.cfg ("" if none) */
 void launch_save_music_set(const char *base, const char *set);
 void launch_load_join(const char *base, char *out, size_t n);
 void launch_save_join(const char *base, const char *addr);

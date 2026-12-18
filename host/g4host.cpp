@@ -40,6 +40,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#include <signal.h>
 #include "../c/g4_m68k.h"
 #include "../c/g4_z80.h"
 #include "g4audio.h"
@@ -66,7 +67,7 @@ static uint32_t hash_bytes(uint32_t h, const uint8_t *p, size_t n)
 static M68K cpu;
 
 /* ------------------------------------------------------------------ untranslated code */
-static long frame_no;
+static long frame_no; static const char *outdir = ".";   /* (--out: shots, G4WINSHOT) */
 void g4_external(M68K *c, uint32_t target)
 {
     fprintf(stderr, "frame %ld: call into untranslated code at %06X (return address %06X)\n",
@@ -196,6 +197,8 @@ enum { P_UP = 1, P_DOWN = 2, P_LEFT = 4, P_RIGHT = 8, P_A = 16, P_B = 32, P_C = 
 static struct { uint8_t data, ctrl, th, tr, counter; } port[2];
 static int sound_buffer_ms;                /* --sound-buffer MS (0 = automatic: 60, or 160 under WSL) */
 static int teamplayer;                    /* --teamplayer: a Sega Team Player on port 1, players 1-4 */
+static int cpu_tp;                        /* CPU players in seats 3-4 (Battle): a Team Player while they play */
+static unsigned human_seen;               /* seats a person has used (a key, a press, a gamepad) -- offline */
 static FILE *frame_log_f;                 /* --frame-log FILE (launcher Tools "Log frame times") or G4FRAMELOG=1 (stderr) */
 static double input_ms_sum, input_ms_max; static int audio_dry;   /* (for the frame log) */
 static int pads_background = 1;           /* --pads-background on|off: gamepads keep working while the window is not in
@@ -223,6 +226,12 @@ static uint8_t pad_read(int n)
    sequence; every TH/TR change while TH is low steps to the next nibble, and TL (bit 4) echoes
    TR to acknowledge. Nibbles: 3 (TH high: with TH low F gives device ID 7), F, 0, 0, then the
    four pad types (0 = 3-button), then per pad: R L D U, then Start A C B (all active low) */
+int host_human_seats(void)                       /* offline: how many seats people play (1 + the highest seat used) */
+{
+    int k, n = 1;
+    if (teamplayer) { for (k = 1; k < 4; k++) if (human_seen >> k & 1) n = k + 1; return n; }
+    return (human_seen & 2) ? 2 : 1;
+}
 static uint8_t teamplayer_read(int n)
 {
     unsigned k = port[n].counter, nib;
@@ -241,8 +250,8 @@ static uint8_t teamplayer_read(int n)
 
 static uint8_t port_read(int n)
 {
-    uint8_t v = (teamplayer && n == 0) ? teamplayer_read(0)
-              : (teamplayer && n == 1) ? 0x7F                    /* nothing on port 2 */
+    uint8_t v = ((teamplayer || cpu_tp) && n == 0) ? teamplayer_read(0)
+              : ((teamplayer || cpu_tp) && n == 1) ? 0x7F                    /* nothing on port 2 */
               : (n == 1 && !pad2_present) ? 0x7F                 /* nothing plugged in */
               : pad_read(n);
     return (uint8_t)((v & ~port[n].ctrl) | (port[n].data & port[n].ctrl & 0x7F));   /* outputs read back */
@@ -413,11 +422,14 @@ static int hero_recolour(int slot, int ci, uint16_t c, uint32_t *out)
     extern int16_t g4_hero_class_tab[4];
     static const uint16_t team[4] = {1u << 11, 1u << 6 | 1u << 7 | 1u << 8, 1u << 5 | 1u << 4, 1u << 9 | 1u << 10};
     static const int hue[4][3] = {{7, 1, 1}, {3, 5, 7}, {7, 7, 3}, {2, 7, 2}};   /* the player's colour, full brightness */
-    int cls = g4_hero_class_tab[slot], v, r, g, b;
-    if (cls < 0 || (cls & 3) == slot || !((team[cls & 3] >> ci) & 1)) return 0;
+    int cls = g4_hero_class_tab[slot], v, r, g, b, alt[3], own = mods_hero_colour(slot, alt);   /* (HERO COLOURS: the shop's
+                                                           colour instead of the player's, also on the player's own hero) */
+    const int *h3 = own ? alt : hue[slot];
+    if (cls < 0) cls = slot;
+    if ((!own && (cls & 3) == slot) || !((team[cls & 3] >> ci) & 1)) return 0;
     r = (c >> 1) & 7; g = (c >> 5) & 7; b = (c >> 9) & 7;
     v = r > g ? r : g; if (b > v) v = b;
-    r = hue[slot][0] * v / 7; g = hue[slot][1] * v / 7; b = hue[slot][2] * v / 7;
+    r = h3[0] * v / 7; g = h3[1] * v / 7; b = h3[2] * v / 7;
     *out = (uint32_t)((r * 36) << 16 | (g * 36) << 8 | (b * 36));
     return 1;
 }
@@ -1075,6 +1087,19 @@ presented:
         static int flog = -1; static Uint64 t_frame, t_last, sum_w, sum_p, max_w; static int cnt, said_pre;
         Uint64 t0 = SDL_GetPerformanceCounter(), t1;
         if (flog < 0) { extern int pack_timing; if (!frame_log_f && getenv("G4FRAMELOG")) frame_log_f = stderr; flog = frame_log_f != NULL; pack_timing = flog; }
+        if (getenv("G4WINSHOT")) {                      /* test aid: G4WINSHOT=f1,f2,.. -- the WINDOW's picture at those frames
+                                                           (win_NNNNN.ppm in --out): what the player sees, not the saved frame */
+            const char *q = getenv("G4WINSHOT"); long want;
+            while (q && *q) { want = atol(q); if (want == frame_no) {
+                    SDL_Surface *su = SDL_RenderReadPixels(ren, NULL);
+                    SDL_Surface *cv = su ? SDL_ConvertSurface(su, SDL_PIXELFORMAT_RGB24) : NULL;
+                    char fn[1200]; FILE *wf; int yy;
+                    snprintf(fn, sizeof fn, "%s/win_%05ld.ppm", outdir, frame_no);
+                    if (cv && (wf = fopen(fn, "wb"))) { fprintf(wf, "P6 %d %d 255\n", cv->w, cv->h);
+                        for (yy = 0; yy < cv->h; yy++) fwrite((uint8_t *)cv->pixels + (size_t)yy * cv->pitch, 3, (size_t)cv->w, wf); fclose(wf); }
+                    if (cv) SDL_DestroySurface(cv); if (su) SDL_DestroySurface(su); }
+                q = strchr(q, ','); if (q) q++; }
+        }
         SDL_RenderPresent(ren);
         t1 = SDL_GetPerformanceCounter();
         if (flog && t_frame) {
@@ -1228,6 +1253,7 @@ static void arcade_colours_frame(void)
    steps it the same way. Quest mode's pause opens its map screen instead: not there. */
 static int pm_active, pm_cursor, pm_step, pm_choice, pm_confirm, pm_yes; static uint8_t pm_prev;   /* pm_confirm: EXIT TO MENU asks
                                             ARE YOU SURE? first (user 2026-11-30: too easy to quit by accident); pm_yes = YES lit */
+long pause_end_frame = -1000;            /* (the frame the pause loop last ended: g4mods' Battle pause) */
 int in_pause_loop;                        /* 0x1FB80 is running (the flag alone is also set
                                             elsewhere, e.g. by Start in Record's name entry) */
 static void (*orig_pause_loop)(M68K *);
@@ -1236,7 +1262,7 @@ int zoom_quit_hold;                       /* quit from the pause menu / CAMP: th
                                             (user 2026-12-02: it flashed back to the standard zoom); g4mods.cpp reads it */
 static void pause_loop(M68K *c)
 {
-    in_pause_loop++; orig_pause_loop(c); in_pause_loop--;
+    in_pause_loop++; orig_pause_loop(c); in_pause_loop--; pause_end_frame = frame_no;
     if (mods_take_camp_quit()) c->z = 1;                /* Z = 1: quit */
     if (c->z) { zoom_quit_hold = 1; mods_quest_quit(c); }
 }
@@ -1251,8 +1277,8 @@ static int pause_menu_applies(void)
 
 /* RESUME, [COLOURS when arcade_colours.txt was found,] MUSIC, SONGS (the music set, left / right), EFFECTS, VOICE
    (volumes 0-10, left / right; saved to launcher.cfg), EXIT TO MENU */
-enum { PM_RESUME, PM_COLOURS, PM_MUSIC, PM_SFX, PM_VOICE, PM_EXIT, PM_MSET, PM_EDITOR };
-static int pm_list[8];
+enum { PM_RESUME, PM_COLOURS, PM_MUSIC, PM_SFX, PM_VOICE, PM_EXIT, PM_MSET, PM_EDITOR, PM_ZOOM, PM_WALLS };
+static int pm_list[12];
 static int ed_quit_pending, ed_start_hold; /* MAZE EDITOR's SAVE + EXIT: Start held to pause, then the pause loop's exit */
 static int pm_items(void)
 {
@@ -1260,7 +1286,9 @@ static int pm_items(void)
     pm_list[n++] = PM_RESUME;
     if (mods_editor_mode()) pm_list[n++] = PM_EDITOR;  /* (MAZE EDITOR's test play: back to editing) */
     if (n_ac) pm_list[n++] = PM_COLOURS;
+    if (mods_g2_walls_here(frame_no)) pm_list[n++] = PM_WALLS;   /* (16-bit Gauntlet II walls: only where they are drawn) */
     pm_list[n++] = PM_MUSIC; pm_list[n++] = PM_MSET; pm_list[n++] = PM_SFX; pm_list[n++] = PM_VOICE;
+    if (mods_zoom_menu(NULL) > 0) pm_list[n++] = PM_ZOOM;   /* (a zoom level owned; offline: user 2026-12-15) */
     pm_list[n++] = PM_EXIT;
     return n;
 }
@@ -1319,12 +1347,17 @@ static void pause_menu_input(void)
                 if (pressed & P_LEFT) pm_volume(kind, -1);
                 if (pressed & P_RIGHT) pm_volume(kind, +1);
             }
+            else if (kind == PM_ZOOM) {
+                if (pressed & P_LEFT) mods_zoom_step(-1);
+                if (pressed & P_RIGHT) mods_zoom_step(+1);
+            }
             else if (kind == PM_MSET) {
                 if (pressed & P_LEFT) host_music_set_step(-1);
                 if (pressed & (P_RIGHT | P_A | P_C)) host_music_set_step(+1);
             }
             else if (pressed & (P_START | P_A | P_C)) {
                 if (kind == PM_COLOURS) arcade_colours ^= 1;                           /* colours: stay */
+                else if (kind == PM_WALLS) { mods_walls16 ^= 1; launch_save_walls16(launch_base, mods_walls16); }
                 else if (kind == PM_EXIT) { pm_confirm = 1; pm_yes = 0; }
                 else if (kind == PM_EDITOR) { mods_editor_resume(); pm_choice = 0; pm_step = 1; }
                 else { pm_choice = 0; pm_step = 1; }
@@ -1362,7 +1395,7 @@ static void logo_edit(int kind);
 static void hub_labels(void);
 static void pause_menu_draw(void)
 {
-    char item[8][32]; int n = pm_items(), h = 6 + 12 * n;
+    char item[10][32]; int n = pm_items(), h = 6 + 12 * n;
     int x, y, i, cx = 108, top = 112 - h / 2 + 30;
     if (!pm_active || pm_step) return;
     for (i = 0; i < n; i++) {
@@ -1372,7 +1405,10 @@ static void pause_menu_draw(void)
         else if (k == PM_RESUME) snprintf(item[i], sizeof item[i], "RESUME");
         else if (k == PM_EXIT) snprintf(item[i], sizeof item[i], "EXIT TO MENU");
         else if (k == PM_EDITOR) snprintf(item[i], sizeof item[i], "BACK TO EDITOR");
+        else if (k == PM_ZOOM) { char z[8]; int t = 0; mods_zoom_menu(&t); mods_zoom_label(z, sizeof z, t);
+            snprintf(item[i], sizeof item[i], i == pm_cursor ? "ZOOM    < %4s >" : "ZOOM      %4s  ", z); }
         else if (k == PM_COLOURS) snprintf(item[i], sizeof item[i], "%s", arcade_colours ? "COLOURS: ARCADE" : "COLOURS: MEGA DRIVE");
+        else if (k == PM_WALLS) snprintf(item[i], sizeof item[i], "%s", mods_walls16 ? "WALLS: 16-BIT" : "WALLS: ARCADE");
         else snprintf(item[i], sizeof item[i], i == pm_cursor ? "%-7s < %2d >" : "%-7s   %2d  ", lab, v);
     }
     if (pm_confirm) {                                    /* ARE YOU SURE?  NO  YES */
@@ -1408,11 +1444,13 @@ static void camp_opt_draw(void)
         }
         {   char nm[16]; host_music_set_name(nm, 10);        /* the music set, under SONGS */
             pm_text(16 * 8, (5 * p + 7) * 8, nm, 0xFFFFFF); }
+        {   int t = 0; char z[8];                            /* the zoom, beside ZOOM (g4mods.cpp camp_opt_page) */
+            if (mods_zoom_menu(&t) > 0) { mods_zoom_label(z, sizeof z, t); pm_text(21 * 8, (5 * p + 8) * 8, z, 0xFFFFFF); } }
     }
 }
 
 /* ------------------------------------------------------------------ frame */
-static int shots[64], nshots; static const char *outdir = ".";
+static int shots[64], nshots;
 static struct { int button, from, to, player; } presses[1024]; static int npresses;
 static long max_frames = 600;
 
@@ -1592,18 +1630,21 @@ static int hero_pack_recolour(int slot, uint32_t p, uint32_t *out, int src, int 
     extern int16_t g4_hero_class_tab[4];
     static const uint16_t team[4] = {1u << 11, 1u << 6 | 1u << 7 | 1u << 8, 1u << 5 | 1u << 4, 1u << 9 | 1u << 10};   /* as hero_recolour */
     static const int main_ci[4] = {11, 7, 5, 9};            /* Warrior red, Valkyrie blue, Wizard yellow, Elf green */
-    int team_px = src < 0 || (src < 64 && g4_hero_class_tab[slot] >= 0 && ((team[g4_hero_class_tab[slot] & 3] >> (src & 15)) & 1));
+    int alt[3], own = mods_hero_colour(slot, alt), ccls = g4_hero_class_tab[slot] >= 0 ? g4_hero_class_tab[slot] & 3 : slot;   /* (HERO
+                                                           COLOURS: as hero_recolour) */
+    int team_px = src < 0 || (src < 64 && (g4_hero_class_tab[slot] >= 0 || own) && ((team[ccls] >> (src & 15)) & 1));
     if (exact) {                                         /* (user 2026-12-06: red Valkyrie with a blue shield, red Wizard
                                                            with a beige robe -- the HD drawing's finer team colours over
                                                            the game's outline pixels) */
-        int cls = g4_hero_class_tab[slot], v;
+        int v;
         static const int hue_x[4][3] = {{7, 1, 1}, {3, 5, 7}, {7, 7, 3}, {2, 7, 2}};
-        if (cls < 0 || (cls & 3) == slot || !team_px || src < 0) return 0;
+        const int *h3 = own ? alt : hue_x[slot];
+        if ((!own && ccls == slot) || !team_px || src < 0) return 0;
         v = (p >> 16) & 255; if (((p >> 8) & 255) > (uint32_t)v) v = (p >> 8) & 255; if ((p & 255) > (uint32_t)v) v = p & 255;
-        *out = (uint32_t)((hue_x[slot][0] * v / 7) << 16 | (hue_x[slot][1] * v / 7) << 8 | (hue_x[slot][2] * v / 7));
+        *out = (uint32_t)((h3[0] * v / 7) << 16 | (h3[1] * v / 7) << 8 | (h3[2] * v / 7));
         return 1;
     }
-    if (!team_px && (g4_hero_class_tab[slot] < 0 || (g4_hero_class_tab[slot] & 3) == 0))
+    if (!team_px && ccls == 0)
         return 0;                                        /* the Warrior: only where the game's own pixel is the team
                                                            colour -- by hue alone, skin and hair near red turned blue
                                                            too (user 2026-12-01: "the Blue Warrior had blue skin and
@@ -1612,9 +1653,10 @@ static int hero_pack_recolour(int slot, uint32_t p, uint32_t *out, int src, int 
                                                            the game's outline/skin ones (user 2026-12-02: Red Elf with
                                                            green left on the cap and tunic): those go by hue, closer. */
     static const int hue[4][3] = {{7, 1, 1}, {3, 5, 7}, {7, 7, 3}, {2, 7, 2}};
-    int cls = g4_hero_class_tab[slot], i, h[2], v, mn, d;
+    int cls = ccls, i, h[2], v, mn, d;
     uint32_t c[2];
-    if (cls < 0 || (cls & 3) == slot) return 0;
+    const int *h3 = own ? alt : hue[slot];
+    if (!own && cls == slot) return 0;
     c[0] = p; c[1] = rgb(vdp.cram[main_ci[cls & 3]]);
     for (i = 0; i < 2; i++) {                                /* hue in degrees; -1 = too grey */
         int r = (c[i] >> 16) & 255, g = (c[i] >> 8) & 255, b = c[i] & 255, mx = r > g ? r : g, hh;
@@ -1628,8 +1670,98 @@ static int hero_pack_recolour(int slot, uint32_t p, uint32_t *out, int src, int 
     d = h[0] - h[1]; if (d < 0) d = -d; if (d > 180) d = 360 - d;
     if (d > (team_px ? 40 : 20)) return 0;
     v = (p >> 16) & 255; if (((p >> 8) & 255) > (uint32_t)v) v = (p >> 8) & 255; if ((p & 255) > (uint32_t)v) v = p & 255;
-    *out = (uint32_t)((hue[slot][0] * v / 7) << 16 | (hue[slot][1] * v / 7) << 8 | (hue[slot][2] * v / 7));
+    *out = (uint32_t)((h3[0] * v / 7) << 16 | (h3[1] * v / 7) << 8 | (h3[2] * v / 7));
     return 1;
+}
+/* HERO COLOURS on the panel (user 2026-12-17: "should include the player name on the status panel. If black, or a dark
+   enough color that would blend in with the black status bar, there should be a white outline around the text"): the
+   player's name row (window row 5p+5; Arcade col 32, Quest col 30+) right of the play area: its coloured (not grey)
+   pixels take the shop colour at their own brightness; a dark colour (brightness < 96 at full) gets a white ring
+   round the letters on the black. buf = w x h pixels at scale sc (1 = the game's picture, else the pack's). Display only. */
+static int panel_shown(void);
+static void name_paint(uint32_t *buf, int w, int h, int sc)
+{
+    int p;
+    if (!panel_shown() || (vdp.reg[17] & 0x9F) != 0x9B) return;   /* (the panel: 27 cells of play area on the left) */
+    for (p = 0; p < 4; p++) {
+        int alt[3], k = mods_hero_colour(p, alt), y0 = (5 * p + 5) * 8 * sc, y1 = y0 + (getenv("G4NAMEONLY") ? 8 : 40) * sc, x0 = 216 * sc, x, y, dark, ring;
+        static uint8_t *nm; static size_t nm_n;
+        size_t need = (size_t)(y1 - y0 + 2 * sc + 2) * (size_t)(w - x0);
+        if (!k || y1 > h || x0 >= w) continue;
+        dark = (alt[0] * 3 + alt[1] * 6 + alt[2]) * 36 / 10 < 96;
+        if (nm_n < need) { free(nm); nm = (uint8_t *)calloc(need, 1); nm_n = nm ? need : 0; if (!nm) return; }
+        memset(nm, 0, need);
+        for (y = y0; y < y1; y++) for (x = x0; x < w; x++) {
+            uint32_t c = buf[(size_t)y * w + x]; int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255, mx = r > g ? r : g, mn = r < g ? r : g;
+            if (b > mx) mx = b; if (b < mn) mn = b;
+            if (mx < 40 || (mx - mn) * 4 < mx) continue;      /* black or grey: not the name's colour */
+            buf[(size_t)y * w + x] = (uint32_t)((alt[0] * mx / 7) << 16 | (alt[1] * mx / 7) << 8 | (alt[2] * mx / 7));
+            nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (x - x0)] = (uint8_t)(mx > 255 ? 255 : mx);
+        }
+        if (!dark) continue;
+        ring = sc > 1 ? sc / 2 : 1;                      /* (one game pixel = sc pack pixels: a ring half a game pixel wide) */
+        {   int style = getenv("G4OUTLINE") ? atoi(getenv("G4OUTLINE")) : sc > 1 ? 0 : 1;   /* 0 a ring round each letter
+                                                           (packs: their letters have room), 1 a white plate (the game's font:
+                                                           1-pixel gaps -- user's choice pending, see CLAUDE.md (153)), 2 the
+                                                           word's contour (tried: messy); test aid G4OUTLINE=n */
+            if (style == 2) {                            /* the WORD's contour: above each column's top letter pixel, below its
+                                                           bottom one, and beside the word's ends -- the game's font has
+                                                           1-pixel gaps, so a ring round each letter filled them */
+                int lx = -1, rx = -1;
+                for (x = x0; x < w; x++) {
+                    int top = -1, bot = -1;
+                    for (y = y0; y < y1; y++) if (nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (x - x0)]) { if (top < 0) top = y; bot = y; }
+                    if (top < 0) continue;
+                    if (lx < 0) lx = x; rx = x;
+                    for (int t = 1; t <= ring; t++) {
+                        uint8_t v = nm[(size_t)(top - y0 + sc + 1) * (w - x0) + (x - x0)];
+                        if (top - t >= 0) buf[(size_t)(top - t) * w + x] = (uint32_t)(v << 16 | v << 8 | v);
+                        v = nm[(size_t)(bot - y0 + sc + 1) * (w - x0) + (x - x0)];
+                        if (bot + t < h) buf[(size_t)(bot + t) * w + x] = (uint32_t)(v << 16 | v << 8 | v);
+                    }
+                }
+                if (lx >= 0) for (y = y0; y < y1; y++) for (int t = 1; t <= ring; t++) {
+                    uint8_t v = nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (lx - x0)];
+                    if (v && lx - t >= x0) buf[(size_t)y * w + lx - t] = (uint32_t)(v << 16 | v << 8 | v);
+                    v = nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (rx - x0)];
+                    if (v && rx + t < w) buf[(size_t)y * w + rx + t] = (uint32_t)(v << 16 | v << 8 | v);
+                }
+                continue;
+            }
+            if (style == 1) {                            /* a white plate behind the word (its gaps white) */
+                for (y = y0 - ring; y < y1 + ring; y++) { if (y < 0 || y >= h) continue;
+                    for (x = x0; x < w; x++) { int dx, dy, best = 0;
+                        if (y >= y0 && y < y1 && nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (x - x0)]) continue;
+                        if ((buf[(size_t)y * w + x] & 0xFFFFFF) > 0x101010) continue;
+                        for (dy = -ring; dy <= ring; dy++) for (dx = -ring; dx <= ring; dx++) {
+                            int yy = y + dy, xx = x + dx; uint8_t v;
+                            if (yy < y0 || yy >= y1 || xx < x0 || xx >= w) continue;
+                            v = nm[(size_t)(yy - y0 + sc + 1) * (w - x0) + (xx - x0)]; if (v > best) best = v; }
+                        if (best) buf[(size_t)y * w + x] = (uint32_t)(best << 16 | best << 8 | best); } }
+                continue;
+            }
+        }
+        for (y = y0 - ring; y < y1 + ring; y++) {
+            if (y < 0 || y >= h) continue;
+            for (x = x0; x < w; x++) {
+                int dx, dy, best = 0; uint32_t c = buf[(size_t)y * w + x];
+                if (y >= y0 && y < y1 && nm[(size_t)(y - y0 + sc + 1) * (w - x0) + (x - x0)]) continue;   /* a letter pixel */
+                if ((c & 0xFFFFFF) > 0x101010) continue;     /* only the black background */
+#define NM(yy, xx) ((yy) >= y0 && (yy) < y1 && (xx) >= x0 && (xx) < w ? nm[(size_t)((yy) - y0 + sc + 1) * (w - x0) + ((xx) - x0)] : 0)
+                if ((NM(y, x - ring) && NM(y, x + ring)) || (NM(y - ring, x) && NM(y + ring, x))) continue;   /* (a gap between or
+                                                           inside letters -- the game's font has 1-pixel gaps: filling them
+                                                           made the name a white box -- stays black: only the outer edge) */
+                for (dy = -ring; dy <= ring && best < 255; dy++) for (dx = -ring; dx <= ring; dx++) {
+                    uint8_t v;
+                    if (dx && dy) continue;                  /* (straight neighbours: a thinner ring) */
+                    v = NM(y + dy, x + dx);
+                    if (v > best) best = v;
+                }
+#undef NM
+                if (best) buf[(size_t)y * w + x] = (uint32_t)(best << 16 | best << 8 | best);   /* white, as bright as the letter */
+            }
+        }
+    }
 }
 /* a palette-pack pixel that is see-through: the tile's colour 0 (not a shadow) -- the game's sprite colour 0 shows
    what is behind, so no tint or recolour may land on it */
@@ -1765,10 +1897,11 @@ static void pack_compose(uint32_t *dst, int dw, int ox, int oy, int x0, int y0, 
             c = bg;
             if (pimg) {                                /* a Gauntlet II picture or shape: all of its box */
                 p = pimg + 4 * ((pic_ly[y][x] * s + sy) * pw * s + pic_lx[y][x] * s + sx);
-                if (wall) c = p[3] >= 128 && p[2] < 128 ? wall_px(p, wall_pal) : wall_pal[0];   /* (see-through or a
+                if (wall) c = mods_shade_rgb(p[3] >= 128 && p[2] < 128 ? wall_px(p, wall_pal) : wall_pal[0], psc);   /* (psc: the
+                                                           16-bit walls' shading) */   /* (see-through or a
                                                            shadow: the wall's colour 0, as the game draws it) */
-                else if (p[3] >= 128) c = psc >= 255 ? ((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2])
-                                                : ((uint32_t)(p[0] * psc >> 8) << 16 | (uint32_t)(p[1] * psc >> 8) << 8 | (uint32_t)(p[2] * psc >> 8));
+                else if (p[3] >= 128) c = psc == 255 || psc == 256 ? ((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2])
+                                                : mods_shade_rgb((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2], psc);
             } else if (ovl_px[y][x]) c = ovl_px[y][x] & 0xFFFFFF;   /* the port's own drawing */
             if (simg) {                                /* a replaced sprite: all of its square */
                 int ix = (scov_lxy[y][x] & 7) * s + sx, iy = (scov_lxy[y][x] >> 3) * s + sy;
@@ -2023,6 +2156,27 @@ static void ed_cursor_draw(void)
         zout[(size_t)y * zo_w + x] = col;
     }
 }
+/* Secret walls a little blue, trap walls and their trap tiles a little green (a shade per group) (mods_editor_cell_tint): 30 % of the tint mixed in */
+static void ed_tint_draw(void)
+{
+    int cell, x0, y0, x1, y1, x, y, pwx = zp.pwv * zp.s;
+    for (cell = 32; cell < 1024; cell++) {
+        int k = mods_editor_cell_tint(cell); uint32_t t;
+        if (!k || !ed_cell_to_out(cell & 31, cell >> 5, &x0, &y0, &x1, &y1)) continue;
+        {   static const uint32_t tint[5] = {0, 0x3070FF, 0xC0FF30, 0x30FF30, 0x00C0A0};   /* secret blue; trap groups 1-3:
+                                                           yellow-green, green, teal */
+            t = tint[k < 5 ? k : 4]; }
+        for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) {
+            uint32_t *p, c; int r, g, b;
+            if (y < 0 || y >= zo_h || x < 0 || x >= pwx) continue;
+            p = &zout[(size_t)y * zo_w + x]; c = *p;
+            r = (int)(((c >> 16) & 255) * 7 + ((t >> 16) & 255) * 3) / 10;
+            g = (int)(((c >> 8) & 255) * 7 + ((t >> 8) & 255) * 3) / 10;
+            b = (int)((c & 255) * 7 + (t & 255) * 3) / 10;
+            *p = (c & 0xFF000000u) | (uint32_t)(r << 16 | g << 8 | b);
+        }
+    }
+}
 static int ed_pic_width(void) { return zoom_on && zout ? zo_pw : 0; }
 /* PIECE PICKER (g4mods.cpp ed_catalog): every piece's picture, copied from the catalogue maze at the full map's cell size,
    drawn as a grid in the panel (the whole panel column is the editor's). */
@@ -2212,7 +2366,9 @@ static int zoom_frame(void)                              /* 1 = fb_hd holds the 
             if (!pl && held_ok && held_vw == vw && held_vh == vh && held_zs == zs2) { zs = zs2; goto picture; }
             /* (none from SETTLED play yet -- a talk box as a room starts, the Orb chamber's: its first frame, the
                off-screen part not drawn yet, held = streaks behind the box): drawn live, zoomed (user: not back to 1x) */
-            if (!pl) goto live;
+            if (!pl) { held_ok = 0; goto live; }        /* (the live picture overwrites the held one's buffers: a size
+                                                           change while held -- the pause menu's ZOOM, OFF -> 5% -> OFF --
+                                                           must not show it again at the old size = streaks; user 2026-12-15) */
             held_ok = run >= 30; }
         held_vw = vw; held_vh = vh; held_zs = zs2;
     }
@@ -2448,6 +2604,12 @@ void host_text_begin(void)
     if (use_window && win) SDL_StartTextInput(win);
 #endif
 }
+void host_text_begin_with(const char *init)             /* typing something else (the maze editor's NAME): starts with init */
+{
+    host_text_begin();
+    snprintf(text_buf, sizeof text_buf, "%s", init ? init : ""); text_done = 0;
+}
+void host_text_set(const char *s) { snprintf(text_buf, sizeof text_buf, "%s", s); }
 int host_text_state(void) { return text_done; }          /* 0 typing, 1 Enter, -1 Esc */
 const char *host_text(void) { return text_buf; }
 void host_text_end(void)
@@ -2527,8 +2689,23 @@ static void run_frame(void)
     if (ed_start_hold > 0) { if (ed_start_hold > 4) held[0] |= P_START; ed_start_hold--; }   /* (Start down 4 frames, up 4) */
     mods_online = net_active;
     if (net_active) { int k; pad2_present = 0; for (k = 0; k < net_players; k++) if (net_seat[k] == 1) pad2_present = 1; }   /* online: the same on every copy */
-    else if (mods_cpu_active()) { held[1] = mods_cpu_buttons(); pad2_present = 1; }   /* CPU OPPONENT: its "pad" on port 2 */
-    else if (held[1]) pad2_present = 1;                  /* stays once seen */
+    if (!net_active) {                                   /* (the seats people use: CPUs take the others) */
+        int k; for (k = 0; k < 4; k++) if (held[k] & P_START) human_seen |= 1u << k;   /* (Start only: a stray player-2 key
+                                                           made the Battle CPUs leave seat 2 for nobody -- user 2026-12-16) */
+#ifdef G4_SDL
+        if (use_window) for (k = 1; k < 4; k++) if (ctl[k]) human_seen |= 1u << k;
+#endif
+    }
+    if (net_active) cpu_tp = 0;
+    else if (mods_cpu_active()) {                        /* CPU OPPONENTS: their "pads" (seat 2 on port 2; seats 3-4 through a
+                                                           Team Player, user 2026-12-16: up to three CPUs) */
+        unsigned m = mods_cpu_seats(); int k;
+        for (k = 0; k < 4; k++) if (m >> k & 1) held[k] = mods_cpu_buttons(k);
+        cpu_tp = (m & 0xC) != 0;
+        if (m & 2) pad2_present = 1;
+        if (cpu_tp && held[1]) pad2_present = 1;
+    }
+    else if ((cpu_tp = 0), held[1]) pad2_present = 1;    /* stays once seen */
 #ifdef G4_SDL
     else if (use_window && ctl[1]) pad2_present = 1;     /* a second gamepad */
 #endif
@@ -2567,6 +2744,7 @@ static void run_frame(void)
     if (vdp.reg[1] & 0x20) interrupt(6, g4_lookup(rd32(0x78)));
     mods_after_vblank(frame_no);                         /* pads read, game logic not yet run */
     hub_labels();
+    name_paint(&fb[0][0], 320, 224, 1);                  /* HERO COLOURS: the panel name */
     audio_to(262);                                       /* the VBlank lines */
     audio_done = 0;
     audio_out();
@@ -2628,9 +2806,11 @@ static void run_frame(void)
     {   static double t_pack, t_zoom; static int t_n; static int prof = -1; double a = 0, b = 0, c2;
         if (prof < 0) prof = getenv("G4PROF") != NULL;     /* test aid: wall-clock time spent on the pack picture and the zoom */
         if (prof) a = wall_ms();
-        if (pack_info_on) pack_frame();                    /* graphics pack picture / tile dump */
+        if (pack_info_on) { pack_frame(); if (fb_hd) name_paint(fb_hd, hd_w, hd_h, pack_scale > 0 ? pack_scale : 1); }   /* graphics pack
+                                                           picture / tile dump (+ HERO COLOURS on its panel name) */
         if (prof) b = wall_ms();
         zoom_on = zoom_frame();                             /* ZOOM: the wider view of the play area */
+        if (mods_editor_on() && zoom_on && zout) ed_tint_draw();   /* MAZE EDITOR: secret / trap walls tinted */
         ed_cursor_draw();                                   /* MAZE EDITOR: the cursor on it */
         ed_panel_draw();                                    /* ... and the panel: its text and the piece picker */
         if (prof) {
@@ -2946,6 +3126,65 @@ static void rom_check(const char *path, long size)
     rom_message("Unrecognised ROM", text);
 }
 
+/* SESSION LOG (user 2026-12-15: "Do we have session logging? If not, probably should."): a game started from the
+   launcher writes everything it prints (stderr: start-up, ROM check, data files, levels, online, errors) to
+   ghost_log.txt next to the program -- on Windows those messages had nowhere to go. The previous session's log is kept
+   as ghost_log_prev.txt (a crash is not lost by starting again). The file starts with the version, the date and time
+   and the options; it ends with "session ended" -- or "CRASHED" when the program fails, so a log with neither line
+   means it was killed. The online restart (host_relaunch) carries --log on and adds to the same file. Runs started
+   by hand (tests) log only with --log FILE. */
+static int session_log_on;
+static void session_time(char *out, size_t n)
+{
+    time_t t = time(NULL); struct tm *lt = localtime(&t);
+    if (!lt || !strftime(out, n, "%Y-%m-%d %H:%M:%S", lt)) snprintf(out, n, "?");
+}
+static void session_log_end(void)
+{
+    char tm[32];
+    if (!session_log_on) return;
+    session_time(tm, sizeof tm);
+    fprintf(stderr, "session ended %s (frame %ld)\n", tm, frame_no);
+}
+static void session_log_crash(int sig)
+{
+    const char *what = sig == SIGSEGV ? "memory access fault" : sig == SIGFPE ? "arithmetic fault" : sig == SIGILL ? "illegal instruction" : sig == SIGABRT ? "abort" : "signal";
+    char tm[32];
+    session_time(tm, sizeof tm);
+    fprintf(stderr, "CRASHED %s: %s (signal %d) at frame %ld\n", tm, what, sig, frame_no);
+    session_log_on = 0;                                  /* (no "session ended" after it) */
+    signal(sig, SIG_DFL); raise(sig);
+}
+static void session_log_open(const char *path, int append, int argc, char **argv)
+{
+    char tm[32], prev[1200]; const char *dot = strrchr(path, '.'); int a;
+    if (session_log_on || !path || !path[0]) return;
+    if (!append) {                                       /* keep the last session as ..._prev.txt */
+        snprintf(prev, sizeof prev, "%.*s_prev%s", dot ? (int)(dot - path) : (int)strlen(path), path, dot ? dot : "");
+        remove(prev); rename(path, prev);
+    }
+    if (!freopen(path, append ? "a" : "w", stderr)) return;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    session_log_on = 1;
+    session_time(tm, sizeof tm);
+    fprintf(stderr, "%sGhost %s session log, %s %s%s\n", append ? "\n" : "", GHOST_VERSION, append ? "continued" : "started", tm,
+#ifdef _WIN32
+            " (Windows)"
+#else
+            " (Linux)"
+#endif
+            );
+    if (argc > 1) { fprintf(stderr, "options:"); for (a = 2; a < argc; a++) fprintf(stderr, " %s", argv[a]); fprintf(stderr, "\n"); }
+    atexit(session_log_end);
+    signal(SIGSEGV, session_log_crash); signal(SIGFPE, session_log_crash); signal(SIGILL, session_log_crash); signal(SIGABRT, session_log_crash);
+}
+void host_quit(void)                                     /* EXIT GAME (SELECT PLAY): as closing the window */
+{
+#ifdef G4_SDL
+    SDL_Quit();
+#endif
+    exit(0);
+}
 int main(int argc, char **argv)
 {
     const char *upscale_dir = NULL, *progress_file = NULL;   /* --build-upscaled DIR, --progress FILE */
@@ -2992,6 +3231,8 @@ int main(int argc, char **argv)
         int n = 0;
         if (bs > slash) slash = bs;
         snprintf(base, sizeof base, "%.*s", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+        {   static char lp[1200]; snprintf(lp, sizeof lp, "%sghost_log.txt", base);   /* SESSION LOG: launcher + game */
+            if (!getenv("G4NOSESSIONLOG")) session_log_open(lp, 0, 0, NULL); }   /* (test aid: G4NOSESSIONLOG=1 none) */
         if (!launch_run(base, &ch)) return 0;
         fprintf(stderr, "launcher: start %s (mode %d)\n", ch.rom, ch.mode);
         av[n++] = argv[0]; av[n++] = ch.rom; av[n++] = "--window"; av[n++] = "--frames"; av[n++] = "0";
@@ -3020,16 +3261,22 @@ int main(int argc, char **argv)
                 SDL_CreateDirectory(td);
 #endif
                 av[n++] = "--dump-tiles"; av[n++] = td; } }
+        if (session_log_on) { static char lp2[1200]; snprintf(lp2, sizeof lp2, "%sghost_log.txt", base); av[n++] = (char *)"--log"; av[n++] = lp2; }
         if (ch.mode == LAUNCH_HOST) { snprintf(port_arg, sizeof port_arg, "%d", ch.players); av[n++] = "--host"; av[n++] = "47100"; av[n++] = "--players"; av[n++] = port_arg; }
         if (ch.mode == LAUNCH_JOIN) { snprintf(join_arg, sizeof join_arg, "%s%s", ch.join, strchr(ch.join, ':') ? "" : ":47100"); av[n++] = "--join"; av[n++] = join_arg; }
         av[n] = NULL; argc = n; argv = av;
+        if (session_log_on) { int a; fprintf(stderr, "options:"); for (a = 2; a < argc; a++) fprintf(stderr, " %s", argv[a]); fprintf(stderr, "\n"); }
     }
+    for (i = 2; i + 1 < argc; i++) if (!strcmp(argv[i], "--log")) session_log_open(argv[i + 1], 1, argc, argv);   /* (already open from the
+                                                           launcher: nothing; the online restart / by hand: add to it) */
     {   const char *slash = strrchr(argv[0], '/'), *bs = strrchr(argv[0], '\\');
         if (bs > slash) slash = bs;
         snprintf(launch_base, sizeof launch_base, "%.*s", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
         snprintf(mods_base, sizeof mods_base, "%s", launch_base);
         launch_load_volumes(launch_base, &audio_vol_music, &audio_vol_sfx, &audio_vol_voice);   /* (options below win) */
-        {   char ms[128] = ""; launch_load_music_set(launch_base, ms, sizeof ms); mods_music_set(ms); } }
+        {   char ms[128] = ""; launch_load_music_set(launch_base, ms, sizeof ms); mods_music_set(ms); }
+        mods_walls16 = launch_load_walls16(launch_base);
+        if (getenv("G4WALLS16")) mods_walls16 = atoi(getenv("G4WALLS16")) != 0; }   /* (test aid: 0 arcade, 1 16-bit) */
     g4_mem = (uint8_t *)calloc(1, 0x1000000);
     f = fopen(argv[1], "rb");
     if (!f || fread(g4_mem, 1, 0x100000, f) == 0) {
@@ -3045,6 +3292,7 @@ int main(int argc, char **argv)
     for (i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) max_frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "--teamplayer")) teamplayer = 1;
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc) i++;   /* (opened above) */
         else if (!strcmp(argv[i], "--frame-log") && i + 1 < argc) {   /* launcher Tools: frame times, for slowdowns */
             if ((frame_log_f = fopen(argv[++i], "w"))) {
                 int a; fprintf(frame_log_f, "Ghost %s frame log. Started with:", GHOST_VERSION);
@@ -3126,6 +3374,23 @@ int main(int argc, char **argv)
     }
     if (getenv("G4MAXFRAMES")) max_frames = atol(getenv("G4MAXFRAMES"));
     if (getenv("G4YMLOG") && (ymlog = fopen(getenv("G4YMLOG"), "w"))) audio_write_hook = ymlog_write;   /* test aid: stop after N frames */
+    if (!strcmp(video_pack, "upscaled") && !upscale_dir) {   /* an Upscaled pack made before 2026-12-16 (Scale2x, no "enlarger = xbr"
+                                                            line): made again here with xBR, under a second */
+        char pt[1400]; FILE *pf; int fresh = 0;
+        snprintf(pt, sizeof pt, "%spacks/upscaled/pack.txt", launch_base);
+        if ((pf = fopen(pt, "r"))) { char ln[256]; while (fgets(ln, sizeof ln, pf)) if (strstr(ln, "enlarger") && strstr(ln, "xbr")) fresh = 1; fclose(pf); }
+        else fresh = 1;                                  /* (no pack there: nothing to remake) */
+        if (!fresh) {
+            FILE *rf = fopen(argv[1], "rb"); uint8_t *rb = NULL; long rn = 0;
+            if (rf) { fseek(rf, 0, SEEK_END); rn = ftell(rf); fseek(rf, 0, SEEK_SET);
+                if (rn > 0 && (rb = (uint8_t *)malloc((size_t)rn)) && fread(rb, 1, (size_t)rn, rf) != (size_t)rn) { free(rb); rb = NULL; }
+                fclose(rf); }
+            snprintf(pt, sizeof pt, "%spacks/upscaled", launch_base);
+            fprintf(stderr, "upscaled pack: older enlarger, making it again\n");
+            if (!rb || !pack_build_upscaled(rb, (size_t)rn, pt, NULL)) fprintf(stderr, "upscaled pack: FAILED\n");
+            free(rb);
+        }
+    }
     if (video_pack[0]) pack_open(launch_base, video_pack);   /* a graphics pack (g4pack.cpp) */
     pack_info_on = pack_scale > 0 || pack_dumping;
     port[0].th = port[0].tr = port[1].th = port[1].tr = 1;    /* lines float high until driven */

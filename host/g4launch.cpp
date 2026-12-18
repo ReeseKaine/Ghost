@@ -252,6 +252,7 @@ static void cfg_load(const char *base, launch_choice *ch)
         else if (!strcmp(line, "aspect")) ch->aspect = !strcmp(v, "square") ? 1 : !strcmp(v, "stretch") ? 2 : !strcmp(v, "sharp") ? 3 : 0;
         else if (!strcmp(line, "pack")) snprintf(ch->pack, sizeof ch->pack, "%s", v);
         else if (!strcmp(line, "music_set")) snprintf(ch->music_set, sizeof ch->music_set, "%s", v);
+        else if (!strcmp(line, "walls")) ch->walls_arcade = !strcmp(v, "arcade");
         else if (!strcmp(line, "widescreen")) ch->wide = !strcmp(v, "on");
         else if (!strcmp(line, "panel")) ch->panel = !strcmp(v, "compact");
         else if (!strcmp(line, "wrap")) ch->wrap = !strcmp(v, "on");
@@ -275,7 +276,7 @@ static void cfg_save(const char *base, const launch_choice *ch)
     fprintf(f, "resolution=%dx%d\ndisplay=%s\naspect=%s\npack=%s\nwidescreen=%s\npanel=%s\nwrap=%s\ncameras=%s\n", launch_resolutions[ch->res][0], launch_resolutions[ch->res][1],
             DISPLAY_NAMES[ch->display], ASPECT_KEYS[ch->aspect], ch->pack, ch->wide ? "on" : "off", ch->panel ? "compact" : "classic", ch->wrap ? "on" : "off", ch->split ? "split" : "shared");
     fprintf(f, "local_players=%d\nsound_buffer=%d\nonline_delay=%d\nbackground_gamepads=%s\n", ch->teamplayer ? 4 : 2, ch->sound_ms, ch->net_delay, ch->pads_bg ? "on" : "off");
-    fprintf(f, "music_set=%s\n", ch->music_set);
+    fprintf(f, "music_set=%s\nwalls=%s\n", ch->music_set, ch->walls_arcade ? "arcade" : "16bit");
     fclose(f);
 }
 static void cfg_defaults(launch_choice *ch, const char *base)
@@ -318,6 +319,14 @@ void launch_load_music_set(const char *base, char *out, size_t n)
 void launch_save_music_set(const char *base, const char *set)
 {
     launch_choice ch; cfg_defaults(&ch, base); cfg_load(base, &ch); snprintf(ch.music_set, sizeof ch.music_set, "%s", set); cfg_save(base, &ch);
+}
+int launch_load_walls16(const char *base)
+{
+    launch_choice ch; cfg_defaults(&ch, base); cfg_load(base, &ch); return !ch.walls_arcade;
+}
+void launch_save_walls16(const char *base, int on)
+{
+    launch_choice ch; cfg_defaults(&ch, base); cfg_load(base, &ch); ch.walls_arcade = !on; cfg_save(base, &ch);
 }
 static void step_music_set(const char *base, launch_choice *ch, int d)   /* Original, Music folder, then each set */
 {

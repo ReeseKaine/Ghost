@@ -19,6 +19,7 @@ uint32_t mods_nes_size(void);
 int  mods_load_nes_music(const char *path);                 /* nes_music.bin (Battle Mode's music shuffle) */
 uint32_t mods_nes_music_size(void);
 void mods_shop_mine(uint8_t *out);                    /* the shop upgrades this computer brings online (NET_UPG bytes) */
+int mods_hero_colour(int seat, int *rgb3);               /* HERO COLOURS: the colour a seat wears (0..7 per channel), 0 = own */
 void mods_use_g3(void);                                     /* --level-set gauntlet3 */
 extern int level_set_g3;
 uint32_t mods_g2_size(void);                                /* bytes loaded (0: none) */
@@ -32,6 +33,9 @@ int mods_tint_boxes(int *box, int max);                     /* super sorcerers: 
 uint32_t mods_overlay_px(int wx, int wy, long frame, int slot);   /* (slot: 0 main thread, 1.. zoom helpers) */       /* ... and drawing (0 or 0x1rrggbb) */
 const char *mods_banner(long frame);
 const uint32_t *mods_g2_attract_frame(int *w, int *h);    /* Gauntlet II attract picture to show instead, or NULL */
+extern int mods_walls16;                                    /* 16-bit Gauntlet II walls (pause menu WALLS; launcher.cfg walls=) */
+int mods_g2_walls_here(long frame);                         /* a Gauntlet II wall was drawn lately (the WALLS line shows) */
+uint32_t mods_shade_rgb(uint32_t c, int s);                 /* brightness s / 256 (lighter = towards white) */
 extern int mods_online;                                     /* online: skip the Gauntlet II attract screens */
 int mods_quest_nes(void);                                   /* Quest Mode is GAUNTLET III (the NES quest) */
 int mods_atari_colours(void);                                /* Deeper Dungeons: the Atari 8-bit colours */
@@ -75,7 +79,10 @@ void mods_editor_catalog_request(void);
 int mods_editor_menu_open(void);
 const int *mods_pic(int slot);
 int mods_wall_colours(uint32_t pal[16]);               /* the Gauntlet II walls' colours now (0 = none) */
-const uint8_t *mods_wall_sheet_up(int id, int scale);  /* wall sheet 180-185 enlarged, palette format */
+const uint8_t *mods_wall_sheet_up(int id, int scale);
+int mods_zoom_menu(int *cur);                           /* ZOOM line (pause menu / CAMP): highest owned, 0 = no line */
+void mods_zoom_step(int d);                             /* one zoom step down / up, saved to the joined players' shop */
+void mods_zoom_label(char *out, int n, int t);          /* OFF, 5%..75%, FULL */  /* wall sheet 180-185 enlarged, palette format */
 int mods_played_now(void);                          /* the last pixel's Gauntlet II picture: id, x, y, scale */
 int mods_zoom_edge(int axis);                            /* 16: show column/row 0 again past the maze's end */                       /* e.g. "GII 17", "DD 52 T", "G4 A12" */                            /* display layout: widescreen shape for the whole game */
 int mods_zoom_wide(void);                              /* widescreen applies now (a bought zoom + the setting; online the host's) */
@@ -84,7 +91,9 @@ int host_compact_panel(void);
 int host_split_screen(void);                          /* g4host: --split-screen (launcher Video: Player cameras) */
 int mods_pcam(void);
 int mods_cpu_active(void);                              /* CPU OPPONENT: a CPU plays player 2 (Battle, offline) */
-uint8_t mods_cpu_buttons(void);                         /* its buttons this frame (held[] bits) */
+uint8_t mods_cpu_buttons(int seat);                     /* a CPU seat's buttons this frame (held[] bits) */
+unsigned mods_cpu_seats(void);                          /* the seats CPUs play (bit per seat) */
+int host_human_seats(void);                             /* g4host: seats people use offline */
 uint8_t mods_data_out(int p);                         /* SAVES: this computer's next data byte for player p (0 = none) */
 void mods_data_in(const uint8_t d[4]);                /* SAVES: every player's data byte this frame (the same on every copy) */                                 /* player cameras on (game logic) */
 int mods_save_view(int p, char line[3][32], int *cls, uint16_t *pal);   /* SAVES: player p's save list, if open (display) */
@@ -108,4 +117,5 @@ int host_vsram(int i);                             /* g4host */
 #ifdef __cplusplus
 }
 #endif
+int mods_editor_cell_tint(int cell);   /* MAZE EDITOR: 1 secret wall, 2-4 trap wall group 1-3 (and trap tiles 1-3), 0 none (tinted while editing) */
 #endif

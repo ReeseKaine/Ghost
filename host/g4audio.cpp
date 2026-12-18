@@ -17,6 +17,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "../c/g4_z80.h"
 #include "ym/ym3438.h"
 #include "g4audio.h"
@@ -261,18 +262,43 @@ static int mus_paused, mus_fade, mus_fade_len;   /* paused with the game; fade: 
 /* volumes 0-10 (launcher / pause menu): the music channel, the game's own sound chips, the voice */
 int audio_vol_music = 7, audio_vol_sfx = 10, audio_vol_voice = 10;
 void audio_music_pause(int on) { mus_paused = on; }
-void audio_music_fade(int samples) { if (mus_pcm && !mus_fade) { mus_fade = mus_fade_len = samples > 0 ? samples : 1; } }
+int audio_music_paused(void) { return mus_paused; }
+static int mus_duck;                           /* held quieter (the game's command 6, e.g. the Quest CAMP; 7 ends it) */
+void audio_music_duck(int on) { mus_duck = on; }
+static double mus_fade_g, mus_fade_r;          /* fade gain now, and its step per sample */
+/* A fade-out the way Gauntlet 4's own driver fades the FM music (0xFE1CA: $FFF036 +1 every 12 frames, 13 steps,
+   then stop; each step = 2.67 TL units (table 0xFE7E8) = 2 dB): an even fall in decibels, 28 dB over the time,
+   then silence (user 2026-12-15: MP3s should fade like the Genesis music) */
+void audio_music_fade(int samples)
+{
+    if (mus_pcm && !mus_fade) {
+        mus_fade = mus_fade_len = samples > 0 ? samples : 1;
+        mus_fade_g = 1.0; mus_fade_r = pow(10.0, -28.0 / 20.0 / mus_fade_len);
+    }
+}
 int audio_music_gain = 160;                  /* of 256: player MP3s */
+/* THE OUTGOING TUNE (user 2026-12-16, GIV Wind 10F: "the MP3 music didn't fade out"): the game often asks for the next
+   tune at once (the boss floor's 0x298E) or one frame after its fade command (0x1FCE), so a new track cut the old one off.
+   Now the old one keeps playing underneath for the rest of its fade (or a whole 2.6 s fade, as the game's own) */
+static const int16_t *tl_pcm; static uint64_t tl_frames, tl_pos, tl_loop_at; static unsigned tl_rate; static int tl_ch, tl_loop, tl_gain, tl_duck, tl_fade;
+static double tl_g, tl_r;
 void audio_music_play_ex(const int16_t *pcm, uint64_t frames, int channels, unsigned rate, int loop, uint64_t loop_at, int gain)
 {
+    tl_pcm = NULL;
+    if (mus_pcm && !mus_paused && mus_pcm != pcm) {
+        tl_pcm = mus_pcm; tl_frames = mus_frames; tl_pos = mus_pos; tl_loop_at = mus_loop_at; tl_rate = mus_rate; tl_ch = mus_ch;
+        tl_loop = mus_loop; tl_gain = mus_gain; tl_duck = mus_duck;
+        if (mus_fade) { tl_fade = mus_fade; tl_g = mus_fade_g; tl_r = mus_fade_r; }
+        else { tl_fade = AUDIO_RATE * 156 / 60; tl_g = 1.0; tl_r = pow(10.0, -28.0 / 20.0 / tl_fade); }
+    }
     mus_pcm = pcm; mus_frames = frames; mus_ch = channels; mus_rate = rate; mus_loop = loop; mus_pos = 0;
-    mus_loop_at = loop_at < frames ? loop_at : 0; mus_gain = gain; mus_paused = 0; mus_fade = 0;
+    mus_loop_at = loop_at < frames ? loop_at : 0; mus_gain = gain; mus_paused = 0; mus_fade = 0; mus_duck = 0;
 }
 void audio_music_play(const int16_t *pcm, uint64_t frames, int channels, unsigned rate, int loop)
 {
     audio_music_play_ex(pcm, frames, channels, rate, loop, 0, audio_music_gain);
 }
-void audio_music_stop(void) { mus_pcm = NULL; mus_paused = 0; mus_fade = 0; }
+void audio_music_stop(void) { mus_pcm = NULL; tl_pcm = NULL; mus_paused = 0; mus_fade = 0; mus_duck = 0; }
 int audio_music_playing(void) { return mus_pcm != NULL; }
 static void music_sample(int32_t *l, int32_t *r)       /* 32.32 position, nearest sample */
 {
@@ -285,10 +311,30 @@ static void music_sample(int32_t *l, int32_t *r)       /* 32.32 position, neares
         if (i >= mus_frames) { mus_pos = mus_loop_at << 32; i = mus_loop_at; }
     }
     {   int g = mus_gain * audio_vol_music / 10;
-        if (mus_fade) { g = (int)((int64_t)g * mus_fade / mus_fade_len); if (--mus_fade == 0) { mus_pcm = NULL; *l = *r = 0; return; } }
+        if (mus_duck) g /= 4;                  /* the driver's command 6 holds fade level 6 = 6 x 2 dB = 12 dB down (x 1/4) */
+        if (mus_fade) { g = (int)(g * mus_fade_g); mus_fade_g *= mus_fade_r; if (--mus_fade == 0) { mus_pcm = NULL; *l = *r = 0; return; } }
         *l = mus_pcm[i * (uint64_t)mus_ch] * g >> 8;
         *r = mus_pcm[i * (uint64_t)mus_ch + (uint64_t)(mus_ch - 1)] * g >> 8; }
     mus_pos += ((uint64_t)mus_rate << 32) / AUDIO_RATE;
+}
+static void tail_sample(int32_t *l, int32_t *r)        /* the outgoing tune, fading (as music_sample) */
+{
+    uint64_t i; int g;
+    *l = *r = 0;
+    if (!tl_pcm || mus_paused) return;                 /* (paused with the game too) */
+    i = tl_pos >> 32;
+    if (i >= tl_frames) {
+        if (!tl_loop) { tl_pcm = NULL; return; }
+        tl_pos -= (tl_frames - tl_loop_at) << 32; i = tl_pos >> 32;
+        if (i >= tl_frames) { tl_pos = tl_loop_at << 32; i = tl_loop_at; }
+    }
+    g = tl_gain * audio_vol_music / 10;
+    if (tl_duck) g /= 4;
+    g = (int)(g * tl_g); tl_g *= tl_r;
+    if (--tl_fade <= 0) { tl_pcm = NULL; return; }
+    *l = tl_pcm[i * (uint64_t)tl_ch] * g >> 8;
+    *r = tl_pcm[i * (uint64_t)tl_ch + (uint64_t)(tl_ch - 1)] * g >> 8;
+    tl_pos += ((uint64_t)tl_rate << 32) / AUDIO_RATE;
 }
 
 static int16_t clip(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
@@ -304,7 +350,7 @@ void audio_line(void)
         for (k = 0; k < 24; k++) ym_clock(&l, &r);
         p = psg_sample();
         {   int32_t vs = voice_sample() * audio_vol_voice / 10, g = (voice_count ? audio_gain / 2 : audio_gain) * audio_vol_sfx / 10;   /* the game at half while narrating */
-            int32_t ml, mr; music_sample(&ml, &mr);
+            int32_t ml, mr, tl2, tr2; music_sample(&ml, &mr); tail_sample(&tl2, &tr2); ml += tl2; mr += tr2;
             p = p * audio_vol_sfx / 10;
             int32_t fxs = sfx_sample() * audio_vol_sfx / 10;
             l = l * g + (voice_count ? p / 2 : p) + vs + ml + fxs; r = r * g + (voice_count ? p / 2 : p) + vs + mr + fxs; }

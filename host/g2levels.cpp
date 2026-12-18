@@ -288,10 +288,17 @@ int g2_custom_record(const uint8_t *remap_rom, const uint8_t *map, const uint8_t
     for (i = 0; i < 256; i++) rawof[i] = -1;
     for (i = 0; i < 64; i++) if (rawof[remap[i]] < 0) rawof[remap[i]] = i;
     rawof[0] = 0;
-    for (i = 0; i < 1024; i++) { gmap[i] = map[i] & 0x3F; if (gmap[i] == 0x3C) { if (dragon < 0) dragon = i; gmap[i] = 0; } else if (gmap[i] == 0x3D) gmap[i] = 0; }
+    static int g4c[1024];                               /* a Gauntlet 4 piece (stored as code ^ 0x40, >= 0x40), else -1 */
+    for (i = 0; i < 1024; i++) {
+        g4c[i] = -1;
+        if (map[i] >= 0x40) { g4c[i] = map[i] ^ 0x40; gmap[i] = 0; continue; }
+        gmap[i] = map[i]; if (gmap[i] == 0x3C) { if (dragon < 0) dragon = i; gmap[i] = 0; } else if (gmap[i] == 0x3D) gmap[i] = 0;
+    }
     convert_map(gmap, cyc, raw);
+    for (i = 32; i < 1024; i++) if (g4c[i] >= 0 && rawof[g4c[i]] > 0) raw[i] = (uint8_t)rawof[g4c[i]];
     for (i = 0; i < 1024; i++) if (raw[i] == 0xFF) raw[i] = 0;   /* (a code with no raw tile: floor) */
     header(hdr, rec); rec[0] = 'm'; rec[1] = 'y';
+    if (hdr[4] & 0x80) rec[7] |= 0x40;                  /* rule 0x80 "players can go off screen" = G4's free camera ($FFE7B5) */
     *reclen = 14 + encode(raw, rec + 14);
     *exlen = (size_t)extras(gmap, cyc, rules, hdr[0], dragon, ex);
     e = ex[0] << 8 | ex[1];

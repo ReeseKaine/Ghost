@@ -1,8 +1,8 @@
 /* g4upscale.cpp -- the "Upscaled" graphics pack, made from the player's own Gauntlet 4 ROM (no other file needed;
    user 2026-11-30: a generic HD look for everyone, until the XBLA version is found).
 
-   Every tile in the ROM's graphics is enlarged 4x with Scale2x twice -- a pixel-art enlarger that rounds off staircase
-   edges by copying neighbouring pixels, never mixing colours. It works on colour NUMBERS, so the pictures form a
+   Every tile in the ROM's graphics is enlarged 4x with xBR (was Scale2x twice until 2026-12-16) -- a pixel-art enlarger
+   that smooths staircase edges into straight slopes by copying neighbouring pixels, never mixing colours. It works on colour NUMBERS, so the pictures form a
    "palette" pack (g4pack.cpp, pack.txt "colours = palette"): the game's own palette colours them as it draws, and level
    colours, player colours and fades keep working.
    All of them go into ONE file, pictures.bin (format in g4pack.cpp pack_open), as tile pictures (a palette pack's tile
@@ -69,7 +69,63 @@ static int add_pic(uint32_t key, const uint8_t *lab32)   /* 32x32 colour numbers
     return 1;
 }
 static void put32(FILE *f, uint32_t v) { fputc((int)(v & 255), f); fputc((int)(v >> 8 & 255), f); fputc((int)(v >> 16 & 255), f); fputc((int)(v >> 24), f); }
-static void up4(const uint8_t *px64, uint8_t *out1024) { uint8_t mid[256]; scale2x(px64, 8, mid); scale2x(mid, 16, out1024); }
+/* xBR (Hyllian's level-2 rules, no colour mixing; the same corner rules as the Gauntlet II walls, g4mods.cpp wall_xbr):
+   each pixel's four corners look at a 5x5 window and decide whether an edge cuts the corner -- at 45 degrees, shallow or
+   steep -- and the cut part takes the neighbour's colour. Unlike Scale2x it follows long slopes, so diagonals come out as
+   straight lines, not 2x2 steps. Colour numbers here have no colours of their own (a shape's numbers are just "first,
+   second.."), so two numbers are either the same (distance 0) or different (1). 8x8 -> 32x32 in one go. */
+static inline uint8_t xbr_at(const uint8_t *in, int w, int x, int y, int r, int dx, int dy)
+{
+    int ex, ey;
+    switch (r) { case 0: ex = dx; ey = dy; break; case 1: ex = -dy; ey = dx; break; case 2: ex = -dx; ey = -dy; break; default: ex = dy; ey = -dx; break; }
+    x += ex; y += ey; x = x < 0 ? 0 : x >= w ? w - 1 : x; y = y < 0 ? 0 : y >= w ? w - 1 : y;
+    return in[y * w + x];
+}
+static void xbr(const uint8_t *in, int w, int n, uint8_t *out)   /* w x w -> wn x wn, edges repeat */
+{
+    int x, y, r, i, j;
+    #define XD(a, b) ((a) != (b))
+    for (y = 0; y < w; y++) for (x = 0; x < w; x++) {
+        int kind[4];                                     /* per corner: 0 none, bit0 45 deg, bit1 shallow, bit2 steep */
+        uint8_t col[4], E = in[y * w + x];
+        for (r = 0; r < 4; r++) {
+            /* the window turned so that this corner is the bottom-right one */
+            #define P(dx, dy) xbr_at(in, w, x, y, r, dx, dy)
+            uint8_t B = P(0,-1), C = P(1,-1), D = P(-1,0), F = P(1,0), G = P(-1,1), H = P(0,1), I = P(1,1);
+            uint8_t F4 = P(2,0), I4 = P(2,1), H5 = P(0,2), I5 = P(1,2);
+            #undef P
+            kind[r] = 0;
+            if (E == F || E == H) continue;
+            int e = XD(E,C) + XD(E,G) + XD(I,H5) + XD(I,F4) + 4 * XD(H,F);
+            int ii = XD(H,D) + XD(H,I5) + XD(F,I4) + XD(F,B) + 4 * XD(E,I);
+            if (!(e < ii && ((F != B && H != D) || (E == I && F != I4 && H != I5) || E == G || E == C))) continue;
+            col[r] = F == H ? F : (XD(E,F) <= XD(E,H) ? F : H);
+            kind[r] = 1;
+            if (2 * XD(F,G) <= XD(H,C) && E != G && D != G) kind[r] |= 2;
+            if (XD(F,G) >= 2 * XD(H,C) && E != C && B != C) kind[r] |= 4;
+        }
+        for (j = 0; j < n; j++) for (i = 0; i < n; i++) {
+            double cu = (i + .5) / n - .5, cv = (j + .5) / n - .5; uint8_t v = E;
+            for (r = 0; r < 4; r++) {
+                double a, b;
+                if (!kind[r]) continue;
+                switch (r) { case 0: a = cu; b = cv; break;     /* inverse of the turn */
+                             case 1: a = cv; b = -cu; break;
+                             case 2: a = -cu; b = -cv; break;
+                             default: a = -cv; b = cu; break; }
+                a += .5; b += .5;
+                if (a + b > 1.49 || ((kind[r] & 2) && a / 2 + b > 1.01) || ((kind[r] & 4) && a + b / 2 > 1.01)) { v = col[r]; break; }
+            }
+            out[(y * n + j) * (w * n) + x * n + i] = v;
+        }
+    }
+    #undef XD
+}
+static void up4(const uint8_t *px64, uint8_t *out1024)   /* 8x8 -> 32x32: xBR (G4UPSCALE2X=1: the old Scale2x twice, to compare) */
+{
+    if (getenv("G4UPSCALE2X")) { uint8_t mid[256]; scale2x(px64, 8, mid); scale2x(mid, 16, out1024); }
+    else xbr(px64, 8, 4, out1024);
+}
 static void progress_line(const char *file, int done, int total)
 {
     FILE *f;
@@ -144,7 +200,7 @@ int pack_build_upscaled(const uint8_t *rom, size_t n, const char *dir, const cha
         fclose(f); free(pics); pics = NULL; n_pics = cap_pics = 0;
     }
     snprintf(path, sizeof path, "%s/pack.txt", dir);
-    if ((f = fopen(path, "w"))) { fprintf(f, "name = Upscaled (made from your Gauntlet 4 ROM)\nscale = 4\ncolours = palette\n"); fclose(f); }
+    if ((f = fopen(path, "w"))) { fprintf(f, "name = Upscaled (made from your Gauntlet 4 ROM)\nscale = 4\ncolours = palette\n%s", getenv("G4UPSCALE2X") ? "" : "enlarger = xbr\n"); fclose(f); }
     progress_line(progress, chunks, chunks);
     fprintf(stderr, "upscaled pack: %d pictures in %s\n", written, dir);
     return written > 0;

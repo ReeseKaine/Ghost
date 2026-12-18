@@ -24,6 +24,7 @@
 #include <string.h>
 #include <algorithm>
 #include <stdlib.h>
+#include <math.h>
 #include "../c/g4_m68k.h"
 #include "nesmusic.h"
 #include "g4mods.h"
@@ -287,6 +288,9 @@ static int run_menu(M68K *c, uint32_t rec, uint32_t list, int n, int current);
 static void (*orig_arcade_screen)(M68K *), (*orig_record_screen)(M68K *);
 static int cpu_on;                                       /* (CPU OPPONENT, below: off in the other modes) */
 static int cpu_level = 1;                                /* its difficulty: 0 EASY, 1 MEDIUM, 2 HARD (options.cfg) */
+static int cpu_count = 1;                                /* how many CPUs (1-3; user 2026-12-16), saved with cpu_level */
+static unsigned cpu_mask;                                /* the seats they play (bit per seat) */
+static void horde_unforce(void); static void join_marks_clear(void);
 static int horde_on, horde_best, horde_over, horde_wave; static long horde_clock;           /* (horde_over: the game ended -- user 2026-12-15) */                         /* HORDE MODE (Battle menu): this game is one; the best wave (options.cfg) */
 static uint32_t horde_seed; static int horde_arena;
 static int horde_rnd(int n) { horde_seed = horde_seed * 1103515245u + 12345u; return (int)((horde_seed >> 16) % (uint32_t)n); }   /* (game-state seeded:
@@ -455,7 +459,21 @@ typedef struct {
        ones with levels the level in use (255 = the highest owned, also after buying more; 0 = off) */
     uint8_t off_start[2][4], off_perm[2][4], off_g4[4], off_inf, off_indiv, off_nodrain;
     uint8_t use_cred, use_mult, use_azoom, use_qzoom, use_xp[4];
+    uint16_t a_best, a_best2;                            /* ARCADE GOALS (user 2026-12-17): the highest Arcade level reached, and
+                                                           the highest in a game of 2+ players (real levels, not MY MAZES) */
+    uint8_t playtime;                                    /* 10 hours played (Statistics) once seen: kept even if the stats are cleared */
+    /* STARTER ITEMS (user 2026-12-17): Arcade SLOWER DRAIN 0..2, START POTION 0..3, START KEY 0..2, HEARTY FOOD 0..2 (+ the
+       level in use, 255 = all); GAUNTLET III CAMP RATIONS, STARTER POUCH (+ switched off) */
+    uint8_t drain, spot, skey, food, use_drain, use_spot, use_skey, use_food, ration, pouch, off_ration, off_pouch;
+    uint8_t colours, colour;                             /* HERO COLOURS (user 2026-12-17): bit k = colour k (1..7) bought;
+                                                           the one worn, 0 = the player's own */
 } ShopProf;
+/* HERO COLOURS: name and colour (0..7 per channel at full brightness, as the recolour's player colours); dark ones get a
+   white outline on the panel name (g4host name_paint) */
+#define SHOP_COLOUR_N 8
+static const char *const shop_colour_name[SHOP_COLOUR_N] = {"DEFAULT", "BLACK", "WHITE", "PURPLE", "ORANGE", "PINK", "TEAL", "NAVY"};
+static const int shop_colour_rgb[SHOP_COLOUR_N][3] = {{0, 0, 0}, {2, 2, 2}, {7, 7, 7}, {5, 2, 7}, {7, 4, 0}, {7, 3, 5}, {0, 6, 5}, {1, 2, 5}};
+#define SHOP_COLOUR_PRICE 50000
 static ShopProf shop_p[4];
 static int shop_loaded;
 static void shop_path(char *out, size_t n) { snprintf(out, n, "%sshop.cfg", mods_base); }
@@ -497,7 +515,8 @@ static void shop_load(void)
     char path[1100], line[2048]; FILE *f; int p, m, h, any_v3 = 0, legacy = 0;
     if (shop_loaded) return;
     shop_loaded = 1; memset(shop_p, 0, sizeof shop_p);
-    for (p = 0; p < 4; p++) { ShopProf *s = &shop_p[p]; s->use_cred = s->use_mult = s->use_azoom = s->use_qzoom = 255; memset(s->use_xp, 255, 4); }
+    for (p = 0; p < 4; p++) { ShopProf *s = &shop_p[p]; s->use_cred = s->use_mult = s->use_azoom = s->use_qzoom = 255; memset(s->use_xp, 255, 4);
+                              s->use_drain = s->use_spot = s->use_skey = s->use_food = 255; }
     shop_path(path, sizeof path);
     if (!(f = fopen(path, "r"))) return;
     while (fgets(line, sizeof line, f)) if (strstr(line, " v3 ")) any_v3 = 1;
@@ -560,8 +579,25 @@ static void shop_load(void)
         s->off_nodrain = (uint8_t)shop_hex(line, "nodrain_off", 1);
         s->use_cred = (uint8_t)shop_use(line, "credits_use"); s->use_mult = (uint8_t)shop_use(line, "coinmult_use");
         s->use_azoom = (uint8_t)shop_use(line, "a_zoom_use"); s->use_qzoom = (uint8_t)shop_use(line, "q_zoom_use");
+        s->a_best = (uint16_t)shop_hex(line, "arcade_best", 9999); s->a_best2 = (uint16_t)shop_hex(line, "arcade_best2p", 9999);
+        s->playtime = (uint8_t)shop_hex(line, "playtime10h", 1);
+        s->drain = (uint8_t)shop_hex(line, "slowdrain", 2); s->spot = (uint8_t)shop_hex(line, "startpotion", 3);
+        s->skey = (uint8_t)shop_hex(line, "startkey", 2); s->food = (uint8_t)shop_hex(line, "heartyfood", 2);
+        s->use_drain = (uint8_t)shop_use(line, "slowdrain_use"); s->use_spot = (uint8_t)shop_use(line, "startpotion_use");
+        s->use_skey = (uint8_t)shop_use(line, "startkey_use"); s->use_food = (uint8_t)shop_use(line, "heartyfood_use");
+        s->ration = (uint8_t)shop_hex(line, "g3_rations", 1); s->pouch = (uint8_t)shop_hex(line, "g3_pouch", 1);
+        s->off_ration = (uint8_t)shop_hex(line, "g3_rations_off", 1); s->off_pouch = (uint8_t)shop_hex(line, "g3_pouch_off", 1);
+        s->colours = (uint8_t)(shop_hex(line, "hero_colours", 255) & 0xFE); s->colour = (uint8_t)shop_hex(line, "hero_colour", SHOP_COLOUR_N - 1);
+        if (!(s->colours >> s->colour & 1)) s->colour = 0;
     }
     fclose(f);
+    for (p = 0; p < 4; p++) {                            /* ONE ZOOM (user 2026-12-17: "ZOOM should be a universal setting"):
+                                                           Arcade's and Quest's ladders are one -- the higher owned counts for
+                                                           both, with its ON/OFF level */
+        ShopProf *s = &shop_p[p]; int a = s->a_zoom >= s->q_zoom;
+        uint8_t z = a ? s->a_zoom : s->q_zoom, u = a ? s->use_azoom : s->use_qzoom;
+        s->a_zoom = s->q_zoom = z; s->use_azoom = s->use_qzoom = u;
+    }
     if (legacy && !shop_edited) shop_save();              /* an old file: protected from now on */
     if (shop_edited) {                                    /* keep the edited file to look at, then save clean */
         char bad[1200]; FILE *src, *dst; int ch;
@@ -594,6 +630,11 @@ static void shop_save(void)
         ADD(" infinite_off=%d owncredits_off=%d nodrain_off=%d credits_use=%d coinmult_use=%d a_zoom_use=%d q_zoom_use=%d",
             s->off_inf, s->off_indiv, s->off_nodrain, s->use_cred, s->use_mult, s->use_azoom, s->use_qzoom);
         ADD(" g3_chests=%d g3_chests_off=%d", s->g3_chests, s->off_g3chests);
+        ADD(" arcade_best=%d arcade_best2p=%d playtime10h=%d", s->a_best, s->a_best2, s->playtime);
+        ADD(" slowdrain=%d startpotion=%d startkey=%d heartyfood=%d slowdrain_use=%d startpotion_use=%d startkey_use=%d heartyfood_use=%d",
+            s->drain, s->spot, s->skey, s->food, s->use_drain, s->use_spot, s->use_skey, s->use_food);
+        ADD(" g3_rations=%d g3_pouch=%d g3_rations_off=%d g3_pouch_off=%d", s->ration, s->pouch, s->off_ration, s->off_pouch);
+        ADD(" hero_colours=%d hero_colour=%d", s->colours, s->colour);
         for (h = 0; h < 4; h++) ADD(" g4_%deqseen=%d g4_%deq=%d g4_%deqoff=%d g4_%dtowers=%d", h, s->eq_seen[h], h, s->eq[h], h, s->off_eq[h], h, s->tower[h]);
         #undef ADD
         fprintf(f, "%s check=%016llx\n", line, (unsigned long long)shop_check(line, (size_t)n));
@@ -606,7 +647,10 @@ static void shop_save(void)
    GAUNTLET III / IV Ultimate bought, bits 2-5 the screen options, bit 6 GAUNTLET III UNLOCKED CHESTS (on), 32-35
    GAUNTLET IV start-with-best-gear bits by hero */
 enum { SB_START = 0, SB_PERM = 4, SB_QSTART = 8, SB_QPERM = 12, SB_CRED = 16, SB_INF, SB_INDIV, SB_HP, SB_NODRAIN, SB_AZOOM,
-       SB_XP = 22, SB_QZOOM = 26, SB_G4 = 27, SB_ULT = 31, SB_EQ = 32 };
+       SB_XP = 22, SB_QZOOM = 26, SB_G4 = 27, SB_ULT = 31, SB_EQ = 32,
+       SB_START2 = 36,   /* STARTER ITEMS: bits 0-1 SLOWER DRAIN, 2-3 START POTION, 4-5 START KEY, 6-7 HEARTY FOOD (levels) */
+       SB_G3START = 37,   /* bit 0 CAMP RATIONS, bit 1 STARTER POUCH (GAUNTLET III) */
+       SB_COLOUR = 38 };  /* HERO COLOURS: the colour worn (0 = own) */
 #define SHOP_MIN(a, b) (uint8_t)((a) < (b) ? (a) : (b))
 static void shop_pack(const ShopProf *s, uint8_t *b)
 {
@@ -619,11 +663,28 @@ static void shop_pack(const ShopProf *s, uint8_t *b)
         b[SB_XP + h] = SHOP_MIN(s->xp[h], s->use_xp[h]); b[SB_G4 + h] = s->g4[h] & ~s->off_g4[h];
         b[SB_EQ + h] = s->eq[h] & ~s->off_eq[h];
     }
+    b[SB_START2] = (uint8_t)(SHOP_MIN(s->drain, s->use_drain) | SHOP_MIN(s->spot, s->use_spot) << 2 | SHOP_MIN(s->skey, s->use_skey) << 4
+                             | SHOP_MIN(s->food, s->use_food) << 6);
+    b[SB_G3START] = (uint8_t)((s->ration && !s->off_ration) | (s->pouch && !s->off_pouch) << 1);
+    b[SB_COLOUR] = (uint8_t)((s->colours >> s->colour & 1) ? s->colour : 0);
     b[SB_CRED] = SHOP_MIN(s->cred, s->use_cred); b[SB_INF] = s->inf && !s->off_inf; b[SB_INDIV] = s->indiv && !s->off_indiv;
     b[SB_HP] = SHOP_MIN(s->mult, s->use_mult);   /* (the coin multiplier level) */ b[SB_NODRAIN] = s->nodrain && !s->off_nodrain;
     b[SB_AZOOM] = SHOP_MIN(s->a_zoom, s->use_azoom); b[SB_QZOOM] = SHOP_MIN(s->q_zoom, s->use_qzoom); b[SB_ULT] = (uint8_t)(s->g3_ult | s->g4_ult << 1 | host_widescreen() << 2 | host_compact_panel() << 3 | host_screen_wrap() << 4 | host_split_screen() << 5 | ((s->g3_chests && !s->off_g3chests) || getenv("G4CHESTFREE")) << 6);   /* (G4CHESTFREE=1: test aid) */
 }
-void mods_shop_mine(uint8_t *out) { shop_load(); shop_pack(&shop_p[0], out); }   /* before going online: Player 1 */
+void mods_shop_mine(uint8_t *out) { shop_load(); shop_pack(&shop_p[0], out); }
+/* HERO COLOURS for the renderer (display only): the colour a seat's player wears, 0..7 per channel; 0 = their own */
+int mods_hero_colour(int seat, int *rgb3)
+{
+    int k;
+    if (!mods_enabled || seat < 0 || seat > 3) return 0;
+    if (mods_online) k = net_upg[seat][SB_COLOUR];
+    else { shop_load(); k = (shop_p[seat].colours >> shop_p[seat].colour & 1) ? shop_p[seat].colour : 0; }
+    if (getenv("G4COLOURTEST") && seat < (int)strlen(getenv("G4COLOURTEST"))) k = getenv("G4COLOURTEST")[seat] - '0';   /* test aid:
+                                                           G4COLOURTEST=digits -- seat n wears colour digit n (e.g. 1230) */
+    if (k <= 0 || k >= SHOP_COLOUR_N) return 0;
+    rgb3[0] = shop_colour_rgb[k][0]; rgb3[1] = shop_colour_rgb[k][1]; rgb3[2] = shop_colour_rgb[k][2];
+    return k;
+}   /* before going online: Player 1 */
 static int ultimate(void);
 static const uint8_t *shop_levels(int seat)            /* the upgrades of the hero in that seat */
 {
@@ -703,9 +764,27 @@ static void shop_set_eq(M68K *c, int p)                  /* Quest (GAUNTLET III 
     if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: player %d gets the best gear %d: slots %d %d %d\n", cur_frame, p, m,
                                       rd16(pl + 0x298), rd16(pl + 0x29A), rd16(pl + 0x29C));
 }
+static int g3_ration[4];                                 /* CAMP RATIONS: a ration still carried, by player */
+static void shop_sound(M68K *c, int s);
+static int shop_g2_active(void);
 static void shop_join(M68K *c, int p)                    /* a hero joined (from play_tick) */
 {
+    uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p;
     shop_set_eq(c, p);
+    if (rd16(0xFFE838) == 0) {                           /* STARTER ITEMS (Arcade): potions and keys at the start of a game */
+        int b = shop_levels(p)[SB_START2], pot = b >> 2 & 3, key = b >> 4 & 3, v;
+        if (pot) { v = rd16(pl + 0xCE) + pot; wr16(pl + 0xCE, (uint16_t)(v > 99 ? 99 : v)); }
+        if (key) { v = rd16(pl + 0xCC) + key; wr16(pl + 0xCC, (uint16_t)(v > 99 ? 99 : v)); }
+        if ((pot || key) && getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: player %d starts with +%d potions, +%d keys\n", cur_frame, p, pot, key);
+    }
+    g3_ration[p] = 0;
+    if (rd16(0xFFE838) == 1 && mods_quest_nes() && rd8(0xFFE86D)) {   /* GAUNTLET III, a NEW quest: the merchant's first
+                                                           meeting is still to come ($FFE86D; not after a password or save) */
+        int b = shop_levels(p)[SB_G3START];
+        if (b & 1) g3_ration[p] = 1;
+        if (b & 2) { wr16(pl + 0xCC, (uint16_t)(rd16(pl + 0xCC) + 1)); wr16(pl + 0xCE, (uint16_t)(rd16(pl + 0xCE) + 1)); }
+        if (b && getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: player %d new quest: ration %d, pouch %d\n", cur_frame, p, b & 1, b >> 1 & 1);
+    }
     if (rd16(0xFFE838) == 1) shop_set_pw(c, p, shop_pw_mask(p, 0), shop_pw_mask(p, 1));   /* Quest: the second tier is a
                                                            DOUBLE dose at the start (user 2026-12-12), not "never lost" */
     else shop_set_pw(c, p, shop_pw_mask(p, 0) | shop_pw_mask(p, 1));
@@ -764,10 +843,33 @@ static void shop_tick(M68K *c)
                 }
             }
         }
+        if (getenv("G4HPLOG") && cur_frame % 60 == 0)    /* test aid: each hero's health, keys, potions once a second */
+            fprintf(stderr, "f%ld hp: player %d health %d keys %d potions %d\n", cur_frame, p + 1, (int)rd32(pl + 0xB6), rd16(pl + 0xCC), rd16(pl + 0xCE));
+        if (g3_ration[p] && mods_quest_nes() && rd16(0xFFE838) == 1 && shop_g2_active()) {   /* CAMP RATIONS: eaten by itself below 300 */
+            int32_t hp = (int32_t)rd32(pl + 0xB6), mx = (int32_t)rd32(pl + 0x134);
+            if (hp > 0 && hp < 300) {
+                hp += 100; if (mx > 0 && hp > mx) hp = mx;   /* (a food item: 0x7926 gives 100, capped at the maximum) */
+                wr32(pl + 0xB6, (uint32_t)hp); g3_ration[p] = 0;
+                shop_sound(c, 0x0D + shop_class(p));   /* (the eating sound, 0x0D + hero) */
+                snprintf(banner, sizeof banner, "%s EATS A RATION", shop_hero_name[shop_class(p)]); banner_until = cur_frame + 120;
+                if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: player %d eats a ration, health %d\n", cur_frame, p, hp);
+            }
+        }
+        if (rd16(0xFFE838) == 0 && !level_my) {         /* ARCADE GOALS: the highest level reached (alone / with company) */
+            int prof = shop_profile(p), lv = rd16(0xFFE760), two = (int16_t)rd16(0xFF0B60) >= 1;
+            if (prof >= 0 && lv > 0 && lv < 10000 && (lv > shop_p[prof].a_best || (two && lv > shop_p[prof].a_best2))) {
+                shop_load();
+                if (lv > shop_p[prof].a_best) shop_p[prof].a_best = (uint16_t)lv;
+                if (two && lv > shop_p[prof].a_best2) shop_p[prof].a_best2 = (uint16_t)lv;
+                if (!getenv("G4NOSTATS")) shop_save();   /* (tests: never written) */
+                if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: profile %d Arcade best level %d, with 2+ players %d\n", cur_frame,
+                                                  prof + 1, shop_p[prof].a_best, shop_p[prof].a_best2);
+            }
+        }
         for (k = 0; k < 6; k++) if (rd16(pl + 0x96 + 2u * (uint32_t)k)) now |= 1 << k;
         if (now & ~pw_was[p]) {                          /* a power-up appeared: a hidden potion found (shown in the shop) */
             int prof = shop_profile(p), m = rd16(0xFFE838) == 1, h = shop_class(p);
-            if (prof >= 0) {
+            if (prof >= 0 && !level_my) {                /* (not in MY MAZES -- user 2026-12-16: "only the real levels") */
                 shop_load();
                 if (now & ~shop_p[prof].found[m][h]) {
                     shop_p[prof].found[m][h] |= (uint8_t)now; shop_save();
@@ -859,9 +961,10 @@ static void shop_set(uint32_t a, int len, const char *t)
     int i; for (i = 0; i < len; i++) wr8(a + (uint32_t)i, (uint8_t)(*t ? *t++ : ' '));
 }
 static void shop_sound(M68K *c, int s) { M68K save = *c; c->d[1] = (uint32_t)s; JSR(c, 0x01EF06, 0x01F616); save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save; }
-static void shop_money(char *o, long v)                 /* 750K, 1.25M, 10M */
+static void shop_money(char *o, long v)                 /* 750K, 1.25M, 10M, 1B */
 {
-    if (v >= 1000000) { if (v % 1000000 == 0) sprintf(o, "%ldM", v / 1000000); else if (v % 100000 == 0) sprintf(o, "%ld.%ldM", v / 1000000, v / 100000 % 10);
+    if (v >= 1000000000 && v % 100000000 == 0) { if (v % 1000000000 == 0) sprintf(o, "%ldB", v / 1000000000); else sprintf(o, "%ld.%ldB", v / 1000000000, v / 100000000 % 10); }
+    else if (v >= 1000000) { if (v % 1000000 == 0) sprintf(o, "%ldM", v / 1000000); else if (v % 100000 == 0) sprintf(o, "%ld.%ldM", v / 1000000, v / 100000 % 10);
                         else sprintf(o, "%ld.%02ldM", v / 1000000, v / 10000 % 100); }
     else if (v >= 1000) sprintf(o, "%ldK", v / 1000); else sprintf(o, "%ld", v);
 }
@@ -876,7 +979,12 @@ typedef struct { char text[SHOP_W + 1]; int kind, arg; long price; char desc[112
                                                            desc: shown under the box for the item under the cursor ('|' = new line) */
 enum { SI_NONE, SI_START, SI_PERM, SI_CRED, SI_INF, SI_INDIV, SI_HP, SI_NODRAIN, SI_XP, SI_G3ULT, SI_G4ULT, SI_G4, SI_OPEN, SI_ZOOM,
        SI_G3CHEST, SI_T_START, SI_T_PERM, SI_T_XP, SI_T_CRED, SI_T_INF, SI_T_INDIV, SI_T_HP, SI_T_NODRAIN, SI_T_ZOOM, SI_T_G4,
-       SI_T_G3CHEST, SI_EQ, SI_T_EQ };   /* SI_T_: ON/OFF */
+       SI_T_G3CHEST, SI_EQ, SI_T_EQ,
+       SI_DRAIN, SI_SPOT, SI_SKEY, SI_FOOD, SI_RATION, SI_POUCH, SI_T_DRAIN, SI_T_SPOT, SI_T_SKEY, SI_T_FOOD, SI_T_RATION, SI_T_POUCH,
+       SI_COLOUR, SI_T_COLOUR };   /* SI_T_: ON/OFF */
+/* STARTER ITEMS (user 2026-12-17): the ladders' prices */
+static const long shop_drain_price[2] = {250000, 1000000}, shop_spot_price[3] = {100000, 250000, 500000},
+                  shop_skey_price[2] = {100000, 250000}, shop_food_price[2] = {150000, 400000};
 static void shop_zoom_item(char *b, size_t n, int tier, long *price)   /* the next zoom step (tier = owned) */
 {
     if (tier >= SHOP_ZOOM_N) { snprintf(b, n, "SEE ENTIRE MAP"); *price = -1; return; }
@@ -895,11 +1003,27 @@ static const char *shop_zoom_desc(int tier)
 {
     return tier >= SHOP_ZOOM_N - 1 ? "SHOWS THE ENTIRE LEVEL. USE WITH CAUTION WHEN USING HD PACKS." : "SHOWS MORE OF THE MAP.";
 }
+/* ARCADE GOALS (user 2026-12-17): ARCADE UPGRADES items stay hidden until their goal is met (or one is owned already):
+   CREDITS (then INFINITE) -- level 50 reached in Arcade; OWN CREDITS -- level 50 in a game of 2+ players; NO HEALTH DRAIN
+   -- level 75; ZOOM -- 10 hours of play in any mode (Statistics' play time; remembered once reached). */
+#define SHOP_GOAL_CRED 50
+#define SHOP_GOAL_OWN 50
+#define SHOP_GOAL_NODRAIN 75
+#define SHOP_GOAL_FRAMES (10L * 60 * 60 * 60)
+static int stats_play_frames_reached(void);
 static int shop_items(const ShopProf *s, int mode, int div, int hero, ShopItem *it)   /* -> count */
 {
     int n = 0, j;
 #define ADD(name, kd, ag, pr) do { shop_line(it[n].text, name, pr); it[n].kind = (kd); it[n].arg = (ag); it[n].price = (pr); it[n].desc[0] = 0; n++; } while (0)
 #define DESC(...) snprintf(it[n - 1].desc, sizeof it[n - 1].desc, __VA_ARGS__)
+    if (div == (mode ? 7 : 5)) {                         /* HERO COLOURS (the same on both menus) */
+        for (j = 1; j < SHOP_COLOUR_N; j++) {
+            int own = s->colours >> j & 1;
+            ADD(shop_colour_name[j], own ? SI_NONE : SI_COLOUR, j, own ? -1 : SHOP_COLOUR_PRICE);
+            DESC("YOUR HERO AND YOUR NAME ON THE PANEL IN %s. CHOOSE IT ON THE ON/OFF PAGE.", shop_colour_name[j]);
+        }
+        return n;
+    }
     if (div < 4) {                                       /* a hero's power-ups (+ Quest XP) */
         int h = div;
         for (j = 0; j < 6; j++) {
@@ -923,24 +1047,50 @@ static int shop_items(const ShopProf *s, int mode, int div, int hero, ShopItem *
     }
     if (mode == 0 && div == 4) {                         /* ARCADE UPGRADES */
         char b[32];
-        if (s->cred < SHOP_CRED_N) { snprintf(b, sizeof b, "CREDITS %d", 10 + s->cred); ADD(b, SI_CRED, 0, shop_cred_price[s->cred]); DESC("ADD ADDITIONAL CREDITS FOR ARCADE MODE."); }
-        else if (!s->inf) { ADD("INFINITE CREDITS", SI_INF, 0, 10000000); DESC(SHOP_INF_DESC); }
+        if (!s->cred && s->a_best < SHOP_GOAL_CRED) ;    /* (hidden until level 50) */
+        else if (s->cred < SHOP_CRED_N) { snprintf(b, sizeof b, "CREDITS %d", 10 + s->cred); ADD(b, SI_CRED, 0, shop_cred_price[s->cred]); DESC("ADD ADDITIONAL CREDITS FOR ARCADE MODE."); }
+        else if (!s->inf) { ADD("INFINITE CREDITS", SI_INF, 0, 1000000000); DESC(SHOP_INF_DESC); }   /* (1B: user 2026-12-17, it
+                                                           would break the game) */
         else { ADD("INFINITE CREDITS", SI_NONE, 0, -1); DESC(SHOP_INF_DESC); }
-        ADD("OWN CREDITS", s->indiv ? SI_NONE : SI_INDIV, 0, s->indiv ? -1 : 500000);
-        DESC("CREDITS ARE NO LONGER SHARED BETWEEN ALL PLAYERS.|ALL PLAYERS EACH GET THEIR OWN ASSIGNED AMOUNTS.");
+        if (s->indiv || s->a_best2 >= SHOP_GOAL_OWN) {
+            ADD("OWN CREDITS", s->indiv ? SI_NONE : SI_INDIV, 0, s->indiv ? -1 : 500000);
+            DESC("CREDITS ARE NO LONGER SHARED BETWEEN ALL PLAYERS.|ALL PLAYERS EACH GET THEIR OWN ASSIGNED AMOUNTS."); }
         if (s->mult < SHOP_MULT_N) { snprintf(b, sizeof b, "COIN MULTIPLIER x%d", shop_mult_value[s->mult]); ADD(b, SI_HP, 0, shop_mult_price[s->mult]);
             DESC("1 COIN X %d = %d HP", shop_mult_value[s->mult], 2000 * shop_mult_value[s->mult]); }
         else { ADD("COIN MULTIPLIER x8", SI_NONE, 0, -2); DESC("1 COIN X 8 = 16000 HP"); }
-        ADD("NO HEALTH DRAIN", s->nodrain ? SI_NONE : SI_NODRAIN, 0, s->nodrain ? -1 : 100000000);
-        DESC("HEALTH NO LONGER GOES DOWN ON ITS OWN.");
-        {   long pr; shop_zoom_item(b, sizeof b, s->a_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 0, pr); DESC("%s", shop_zoom_desc(s->a_zoom)); }
+        if (!s->nodrain || s->drain) {                  /* (no use once NO HEALTH DRAIN is owned) */
+            if (s->drain < 2) { snprintf(b, sizeof b, "SLOWER DRAIN %d%%", 25 * (s->drain + 1)); ADD(b, SI_DRAIN, 0, shop_drain_price[s->drain]); }
+            else ADD("SLOWER DRAIN 50%", SI_NONE, 0, -2);
+            DESC("HEALTH COUNTS DOWN %s SLOWER.", s->drain ? "50%" : "25%"); }
+        if (s->nodrain || s->a_best >= SHOP_GOAL_NODRAIN) {
+            ADD("NO HEALTH DRAIN", s->nodrain ? SI_NONE : SI_NODRAIN, 0, s->nodrain ? -1 : 100000000);
+            DESC("HEALTH NO LONGER GOES DOWN ON ITS OWN."); }
+        if (s->spot < 3) { snprintf(b, sizeof b, "START POTION x%d", s->spot + 1); ADD(b, SI_SPOT, 0, shop_spot_price[s->spot]); }
+        else ADD("START POTION x3", SI_NONE, 0, -2);
+        DESC("START EACH ARCADE GAME WITH %d MAGIC POTION%s.", s->spot < 3 ? s->spot + 1 : 3, s->spot ? "S" : "");
+        if (s->skey < 2) { snprintf(b, sizeof b, "START KEY x%d", s->skey + 1); ADD(b, SI_SKEY, 0, shop_skey_price[s->skey]); }
+        else ADD("START KEY x2", SI_NONE, 0, -2);
+        DESC("START EACH ARCADE GAME WITH %d KEY%s.", s->skey < 2 ? s->skey + 1 : 2, s->skey ? "S" : "");
+        if (s->food < 2) { snprintf(b, sizeof b, "HEARTY FOOD +%d%%", 10 * (s->food + 1)); ADD(b, SI_FOOD, 0, shop_food_price[s->food]); }
+        else ADD("HEARTY FOOD +20%", SI_NONE, 0, -2);
+        DESC("FOOD GIVES %d%% MORE HEALTH IN ARCADE MODE.", s->food < 2 ? 10 * (s->food + 1) : 20);
+        if (s->a_zoom || s->playtime || stats_play_frames_reached()) {
+            long pr; shop_zoom_item(b, sizeof b, s->a_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 0, pr); DESC("%s", shop_zoom_desc(s->a_zoom)); }
         return n;
     }
     if (mode == 1 && div == 4) {                         /* QUEST MODE UPGRADES (zoom) */
-        char b[32]; long pr; shop_zoom_item(b, sizeof b, s->q_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 1, pr); DESC("%s", shop_zoom_desc(s->q_zoom)); return n; }
+        char b[32]; long pr;
+        if (s->q_zoom || s->playtime || stats_play_frames_reached()) {   /* (the same goal as Arcade's: one ZOOM) */
+            shop_zoom_item(b, sizeof b, s->q_zoom, &pr); ADD(b, pr < 0 ? SI_NONE : SI_ZOOM, 1, pr); DESC("%s", shop_zoom_desc(s->q_zoom)); }
+        else ADD("NOTHING HERE YET", SI_NONE, 0, 0);
+        return n; }
     if (mode == 1 && div == 5) {                         /* GAUNTLET III */
         ADD("UNLOCKED CHESTS", s->g3_chests ? SI_NONE : SI_G3CHEST, 0, s->g3_chests ? -1 : 10000000);   /* (user 2026-12-08) */
         DESC("LOCKED CHESTS NO LONGER REQUIRE KEYS TO OPEN.");
+        ADD("CAMP RATIONS", s->ration ? SI_NONE : SI_RATION, 0, s->ration ? -1 : 200000);
+        DESC("EACH NEW QUEST STARTS WITH A RATION, EATEN BY ITSELF WHEN HEALTH FIRST DROPS BELOW 300.");
+        ADD("STARTER POUCH", s->pouch ? SI_NONE : SI_POUCH, 0, s->pouch ? -1 : 150000);
+        DESC("EACH NEW QUEST STARTS WITH 1 KEY AND 1 MAGIC POTION.");
         if (s->g3_ult || s->g3_done == 15) {             /* hidden until GAUNTLET III is finished with all four heroes (user 2026-12-15) */
             if (s->g3_ult) ADD("ULT. CHALLENGE", SI_NONE, 0, -1);
             else ADD("ULT. CHALLENGE", SI_G3ULT, 0, 500000000);   /* (the full name does not fit beside 500M) */
@@ -985,6 +1135,10 @@ static void shop_level_name(char *b, size_t n, int kind, int t)   /* an owned le
     case SI_T_CRED: snprintf(b, n, "CREDITS %d", 9 + t); break;
     case SI_T_HP: snprintf(b, n, "COIN MULTIPLIER x%d", shop_mult_value[t - 1]); break;
     case SI_T_XP: snprintf(b, n, "XP +%d%%", shop_xp_value[t - 1]); break;
+    case SI_T_DRAIN: snprintf(b, n, "SLOWER DRAIN %d%%", 25 * t); break;
+    case SI_T_SPOT: snprintf(b, n, "START POTION x%d", t); break;
+    case SI_T_SKEY: snprintf(b, n, "START KEY x%d", t); break;
+    case SI_T_FOOD: snprintf(b, n, "HEARTY FOOD +%d%%", 10 * t); break;
     default: if (t >= SHOP_ZOOM_N) snprintf(b, n, "SEE ENTIRE MAP"); else snprintf(b, n, "ZOOM OUT %d%%", 5 * t); break;
     }
 }
@@ -1000,7 +1154,9 @@ static int shop_toggles(const ShopProf *s, int mode, int div, int hero, ShopItem
 #define INFO(name, kd, ag) do { shop_line(it[n].text, name, 0); it[n].kind = (kd); it[n].arg = (ag); it[n].price = 0; it[n].desc[0] = 0; n++; } while (0)
 #define LEVEL(kd, ag, owned, use) do { int e_ = (use) < (owned) ? (use) : (owned); \
         shop_level_name(b, sizeof b, kd, e_ ? e_ : (owned)); TOG(b, kd, ag, e_ > 0); } while (0)
-    if (div < 4) {
+    if (div == (mode ? 7 : 5)) {                         /* HERO COLOURS: the one worn (one at a time) */
+        if (s->colours) for (j = 0; j < SHOP_COLOUR_N; j++) if (!j || (s->colours >> j & 1)) TOG(shop_colour_name[j], SI_T_COLOUR, j, s->colour == j);
+    } else if (div < 4) {
         int h = div;
         for (j = 0; j < 6; j++) {
             int k = shop_pw_order[j];
@@ -1013,12 +1169,18 @@ static int shop_toggles(const ShopProf *s, int mode, int div, int hero, ShopItem
         if (s->inf) TOG("INFINITE CREDITS", SI_T_INF, 0, !s->off_inf);
         if (s->indiv) TOG("OWN CREDITS", SI_T_INDIV, 0, !s->off_indiv);
         if (s->mult) LEVEL(SI_T_HP, 0, s->mult, s->use_mult);
+        if (s->drain) LEVEL(SI_T_DRAIN, 0, s->drain, s->use_drain);
         if (s->nodrain) TOG("NO HEALTH DRAIN", SI_T_NODRAIN, 0, !s->off_nodrain);
+        if (s->spot) LEVEL(SI_T_SPOT, 0, s->spot, s->use_spot);
+        if (s->skey) LEVEL(SI_T_SKEY, 0, s->skey, s->use_skey);
+        if (s->food) LEVEL(SI_T_FOOD, 0, s->food, s->use_food);
         if (s->a_zoom) LEVEL(SI_T_ZOOM, 0, s->a_zoom, s->use_azoom);
     } else if (mode == 1 && div == 4) {
         if (s->q_zoom) LEVEL(SI_T_ZOOM, 1, s->q_zoom, s->use_qzoom);
     } else if (mode == 1 && div == 5) {
         if (s->g3_chests) TOG("UNLOCKED CHESTS", SI_T_G3CHEST, 0, !s->off_g3chests);
+        if (s->ration) TOG("CAMP RATIONS", SI_T_RATION, 0, !s->off_ration);
+        if (s->pouch) TOG("STARTER POUCH", SI_T_POUCH, 0, !s->off_pouch);
     } else if (mode == 1 && div == 6 && hero < 0) {
         for (j = 0; j < 4; j++) INFO(shop_hero_name[j], SI_OPEN, j);
     } else if (mode == 1 && div == 6) {
@@ -1044,6 +1206,13 @@ static void shop_toggle(ShopProf *s, int mode, int div, int hero, const ShopItem
     case SI_T_INDIV: s->off_indiv ^= 1; return;
     case SI_T_NODRAIN: s->off_nodrain ^= 1; return;
     case SI_T_G3CHEST: s->off_g3chests ^= 1; return;
+    case SI_T_RATION: s->off_ration ^= 1; return;
+    case SI_T_COLOUR: s->colour = (uint8_t)k; return;
+    case SI_T_POUCH: s->off_pouch ^= 1; return;
+    case SI_T_DRAIN: use = &s->use_drain; owned = s->drain; break;
+    case SI_T_SPOT: use = &s->use_spot; owned = s->spot; break;
+    case SI_T_SKEY: use = &s->use_skey; owned = s->skey; break;
+    case SI_T_FOOD: use = &s->use_food; owned = s->food; break;
     case SI_T_CRED: use = &s->use_cred; owned = s->cred; break;
     case SI_T_HP: use = &s->use_mult; owned = s->mult; break;
     case SI_T_XP: use = &s->use_xp[k]; owned = s->xp[k]; break;
@@ -1054,6 +1223,7 @@ static void shop_toggle(ShopProf *s, int mode, int div, int hero, const ShopItem
         e = !e ? 1 : e >= owned ? 0 : e + 1;
         *use = (uint8_t)(e >= owned ? 255 : e);
     }
+    if (it->kind == SI_T_ZOOM) s->use_azoom = s->use_qzoom = *use;   /* (one ZOOM) */
 }
 static void shop_buy(ShopProf *s, int mode, int div, int hero, const ShopItem *it)
 {
@@ -1069,10 +1239,17 @@ static void shop_buy(ShopProf *s, int mode, int div, int hero, const ShopItem *i
     case SI_XP: s->xp[h]++; break;
     case SI_G3ULT: s->g3_ult = 1; break;
     case SI_G3CHEST: s->g3_chests = 1; break;
+    case SI_DRAIN: s->drain++; break;
+    case SI_SPOT: s->spot++; break;
+    case SI_SKEY: s->skey++; break;
+    case SI_FOOD: s->food++; break;
+    case SI_RATION: s->ration = 1; break;
+    case SI_COLOUR: s->colours |= (uint8_t)(1 << it->arg); if (!s->colour) s->colour = (uint8_t)it->arg; break;   /* (worn at once) */
+    case SI_POUCH: s->pouch = 1; break;
     case SI_G4ULT: s->g4_ult = 1; break;
     case SI_G4: s->g4[h] |= (uint8_t)(1 << it->arg); break;
     case SI_EQ: s->eq[h] |= (uint8_t)(1 << it->arg); break;
-    case SI_ZOOM: if (it->arg) s->q_zoom++; else s->a_zoom++; break;
+    case SI_ZOOM: s->a_zoom = s->q_zoom = (uint8_t)((s->a_zoom > s->q_zoom ? s->a_zoom : s->q_zoom) + 1); break;   /* (one ZOOM) */
     }
 }
 /* SHOP DESCRIPTIONS (user 2026-12-12): under the item box, the item under the cursor, word-wrapped to 25 columns (up to 4
@@ -1114,15 +1291,15 @@ static void shop_run(M68K *c)
     char t[48]; int p, k;
     if (!rec_p) {
         static const char *const modes[4] = {"ARCADE MODE", "QUEST MODE", "ARCADE ON/OFF", "QUEST ON/OFF"};
-        static const char *const div_a[5] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF", "ARCADE UPGRADES"};
-        static const char *const div_q[7] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF", "QUEST UPGRADES", "GAUNTLET III", "GAUNTLET IV"};
+        static const char *const div_a[6] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF", "ARCADE UPGRADES", "HERO COLOURS"};
+        static const char *const div_q[8] = {"WARRIOR", "VALKYRIE", "WIZARD", "ELF", "QUEST UPGRADES", "GAUNTLET III", "GAUNTLET IV", "HERO COLOURS"};
         uint32_t tt = put_string("SHOP");
         for (k = 0; k < 4; k++) ps[k] = shop_str(PL);
         list_p = put_long(ps[0]); for (k = 1; k < 4; k++) put_long(ps[k]);
         rec_p = here; for (k = 0; k < 24; k++) wr8(here++, rd8(0x039766 + (uint32_t)k)); wr32(rec_p + 8, tt);
         rec_m = menu_record("SHOP", modes, 4, &list_m);
-        rec_d[0] = menu_record("ARCADE MODE", div_a, 5, &list_d[0]);
-        rec_d[1] = menu_record("QUEST MODE", div_q, 7, &list_d[1]); wr16(rec_d[1] + 20, 0x0B + 7 + 1);   /* (taller box) */
+        rec_d[0] = menu_record("ARCADE MODE", div_a, 6, &list_d[0]); wr16(rec_d[0] + 20, 0x0B + 6 + 1);
+        rec_d[1] = menu_record("QUEST MODE", div_q, 8, &list_d[1]); wr16(rec_d[1] + 20, 0x0B + 8 + 1);   /* (taller box) */
         ti = shop_str(SHOP_W);
         for (k = 0; k < SHOP_LINES; k++) is[k] = shop_str(SHOP_W);
         list_i = put_long(is[0]); for (k = 1; k < SHOP_LINES; k++) put_long(is[k]);
@@ -1144,7 +1321,7 @@ static void shop_run(M68K *c)
             if (m < 0) break;
             cur_m = m; tog = m >= 2; m &= 1;             /* lines 3-4: switch owned upgrades ON / OFF */
             for (;;) {
-                int d = run_menu(c, rec_d[m], list_d[m], m ? 7 : 5, cur_d[m]), hero = -1;
+                int d = run_menu(c, rec_d[m], list_d[m], m ? 8 : 6, cur_d[m]), hero = -1;
                 if (d < 0) break;
                 cur_d[m] = d; cur_i = 0;
                 for (;;) {
@@ -1460,6 +1637,12 @@ static void stats_save(void)
     fclose(f);
     stv_dirty = 0;
 }
+static int stats_play_frames_reached(void)               /* ARCADE GOALS: 10 hours of play (1-4 heroes in play, any mode) */
+{
+    if (getenv("G4PLAYHOURS")) return atoi(getenv("G4PLAYHOURS")) >= 10;   /* (test aid: pretend this many hours) */
+    if (!stv_loaded) stats_load();
+    return stv.frames[1] + stv.frames[2] + stv.frames[3] + stv.frames[4] >= SHOP_GOAL_FRAMES;
+}
 static void stats_tick(int playing)                      /* every frame (mods_after_vblank) */
 {
     static long n; int p, joined = 0, heroes = 0;
@@ -1478,6 +1661,12 @@ static void stats_tick(int playing)                      /* every frame (mods_af
     if (playing) { heroes = (int16_t)rd16(0xFF0B60) + 1; if (heroes < 0) heroes = 0; if (heroes > 4) heroes = 4; }
     stv.frames[heroes]++;
     if (playing) stv_dirty = 1;
+    if (playing && n % 600 == 0 && !getenv("G4NOSTATS") && stats_play_frames_reached()) {   /* ARCADE GOALS: 10 hours -- remembered
+                                                           in every profile, so clearing the Statistics does not hide ZOOM again */
+        int k, need = 0;
+        for (k = 0; k < 4; k++) if (!shop_p[k].playtime) need = 1;
+        if (need) { shop_load(); for (k = 0; k < 4; k++) shop_p[k].playtime = 1; shop_save(); }
+    }
     if (++n % 1800 == 0 && (stv_dirty || n % 18000 == 0)) stats_save();   /* (every 30 s when changed; menu time every 5 min) */
 }
 static uint32_t stv_line[28];                            /* the screen's lines (strings rewritten in place) */
@@ -1568,7 +1757,8 @@ static int opt_snap(uint8_t *b)                          /* -> length */
     for (k = 0; k < 320; k++) b[n++] = rd8(0xFFE9BC + (uint32_t)k);
     b[n++] = (uint8_t)troom_next; b[n++] = (uint8_t)troom_step;
     b[n++] = (uint8_t)g3_alt_music;                      /* (added 2026-12-09: last, so older files still read) */
-    b[n++] = (uint8_t)cpu_level;                         /* (added 2026-12-14: the Battle CPU's difficulty) */
+    b[n++] = (uint8_t)(cpu_level | (cpu_count - 1) << 4); /* (added 2026-12-14: the Battle CPU's difficulty; 2026-12-16 + the
+                                                           CPU count - 1 in bits 4-5) */
     b[n++] = (uint8_t)horde_best;                        /* (added 2026-12-14: HORDE MODE's best wave) */
     return n;
 }
@@ -1584,7 +1774,8 @@ static void opt_apply(const uint8_t *b, int with_scores)
     n += 320;
     if (with_scores == 1 && b[n] >= 0x68 && b[n] <= 0x72) { troom_next = b[n]; troom_step = b[n + 1] & 3; }
     g3_alt_music = b[n + 2] != 0;
-    cpu_level = b[n + 3] <= 2 ? b[n + 3] : 1;
+    cpu_level = (b[n + 3] & 15) <= 2 ? b[n + 3] & 15 : 1;
+    cpu_count = (b[n + 3] >> 4 & 3) + 1; if (cpu_count > 3) cpu_count = 3;
     horde_best = b[n + 4];   /* (2: a file from
                                                            before the rotation was saved) */
 }
@@ -2140,6 +2331,7 @@ static void menu_pad_wrap(M68K *c)                        /* 0x24792 */
 }
 static void (*orig_menu)(M68K *);
 static void shop_run(M68K *c);
+static int cpu_seats_n(void);
 static void menu_wrap(M68K *c)
 {
     uint32_t sp = c->a[7], lst = rd32(sp + 10);
@@ -2148,11 +2340,13 @@ static void menu_wrap(M68K *c)
         {                                                /* line 4 = HORDE MODE (user 2026-12-14; online too, 2026-12-15); with a CPU opponent (offline), line 5 =
                                                            its difficulty. Choosing either calls the Options 0x23F52 (lines 3+)
                                                            -> battle_opts */
-            static uint32_t cl[2], cs[3], hs; int jp = lst == 0x039A4Cu;
-            if (!cs[0]) { cs[0] = put_string("CPU: Easy"); cs[1] = put_string("CPU: Medium"); cs[2] = put_string("CPU: Hard"); hs = put_string("Horde Mode"); }
-            if (!cl[jp]) { cl[jp] = put_long(rd32(lst)); put_long(rd32(lst + 4)); put_long(rd32(lst + 8)); put_long(hs); put_long(cs[1]); }
-            wr32(cl[jp] + 16, cs[cpu_level]); wr32(sp + 10, cl[jp]);
-            wr16(sp + 4, (uint16_t)(cpu_on ? 5 : 4)); if (rd16(sp + 8) >= (cpu_on ? 5 : 4)) wr16(sp + 8, 0);
+            static uint32_t cl[2], cs[3], cn[3], hs; int jp = lst == 0x039A4Cu, nl = cpu_on ? 6 : 4;   /* (line 6: how many CPUs,
+                                                           user 2026-12-16) */
+            if (!cs[0]) { cs[0] = put_string("CPU: Easy"); cs[1] = put_string("CPU: Medium"); cs[2] = put_string("CPU: Hard"); hs = put_string("Horde Mode");
+                          cn[0] = put_string("CPUs: 1"); cn[1] = put_string("CPUs: 2"); cn[2] = put_string("CPUs: 3"); }
+            if (!cl[jp]) { cl[jp] = put_long(rd32(lst)); put_long(rd32(lst + 4)); put_long(rd32(lst + 8)); put_long(hs); put_long(cs[1]); put_long(cn[0]); }
+            wr32(cl[jp] + 16, cs[cpu_level]); wr32(cl[jp] + 20, cn[cpu_seats_n() - 1]); wr32(sp + 10, cl[jp]);
+            wr16(sp + 4, (uint16_t)nl); if (rd16(sp + 8) >= nl) wr16(sp + 8, 0);
         }
     }
     /* MODE SELECT (0x23716: list 0x3982A, 4 lines) gets SHOP offline (user 2026-11-30, moved from SELECT PLAY) and
@@ -2241,15 +2435,20 @@ static void menu_wrap(M68K *c)
 static void (*orig_mode_select)(M68K *);
 static int play_choice_last, online_choice_last;
 static int lobby_run(M68K *c, int hosting);            /* below: 1 = everyone is restarting */
+void host_quit(void);                                   /* g4host.cpp: close the program as the window's X does */
 static void mode_select(M68K *c)
 {
-    static uint32_t rec_play, list_play, rec_online, list_online;
+    static uint32_t rec_play, list_play, rec_online, list_online, rec_quit, list_quit;
     cpu_on = 0; horde_on = 0;                            /* (a new game: no CPU until Battle asks) */
+    horde_unforce();
+    if (mods_enabled) join_marks_clear();
     if (!mods_enabled || mods_online || rd8(0xFFE82C) || rd8(0xFFE871)) { orig_mode_select(c); return; }
     if (!rec_play) {
-        static const char *const play[2] = {"LOCAL GAME", "ONLINE"}, *const online[2] = {"HOST GAME", "JOIN GAME"};
-        rec_play = menu_record("SELECT PLAY", play, 2, &list_play);
+        static const char *const play[3] = {"LOCAL GAME", "ONLINE", "EXIT GAME"}, *const online[2] = {"HOST GAME", "JOIN GAME"},
+                          *const quit[2] = {"NO", "YES"};   /* (EXIT GAME: user 2026-12-15, "no EXIT GAME option in the main menu") */
+        rec_play = menu_record("SELECT PLAY", play, 3, &list_play);
         rec_online = menu_record("ONLINE", online, 2, &list_online);
+        rec_quit = menu_record("EXIT GAME?", quit, 2, &list_quit);
     }
     wr8(0xFFE79B, 0xFF);                                /* as MODE SELECT starts (0x236A8..0x236D2) */
     JSR(c, 0x0FD020, 0x01E406); JSR(c, 0x0FD020, 0x01E43C); JSR(c, 0x0FD020, 0x01E576); JSR(c, 0x0FD020, 0x01E5AC);
@@ -2261,13 +2460,17 @@ static void mode_select(M68K *c)
         if (c->z) return;                               /* (backed out of MODE SELECT: SELECT PLAY, as usual) */
     }
     for (;;) {
-        int choice = run_menu(c, rec_play, list_play, 2, play_choice_last);
+        int choice = run_menu(c, rec_play, list_play, 3, play_choice_last);
         if (choice < 0) {                               /* backed out: to the title, as MODE SELECT does */
             wr8(0xFFE79B, 0); wr16(0xFFE838, 0); c->z = 0;
             host_vdp_set(1, host_vdp_reg(1) & ~0x40);   /* the display off until the title switches it on (user 2026-12-02:
                                                            the title loads its picture over two frames with the screen on --
                                                            the game's own tear, half the old menu in the title's colours) */
             return;
+        }
+        if (choice == 2) {                              /* EXIT GAME: NO is lit first; YES closes the program */
+            if (run_menu(c, rec_quit, list_quit, 2, 0) == 1) { if (getenv("G4MODDEBUG")) fprintf(stderr, "EXIT GAME\n"); host_quit(); }
+            continue;
         }
         play_choice_last = choice;
         if (choice == 0) {
@@ -2289,7 +2492,7 @@ static void mode_select(M68K *c)
    begins: every copy restarts the program online (host_relaunch), skips the title and lands in
    MODE SELECT. B leaves. The screen is a box drawn over the menu screen (mods_lobby_lines). */
 uint8_t host_local_pressed(void); void host_text_begin(void); int host_text_state(void); const char *host_text(void);
-void host_text_end(void); uint32_t host_rom_hash(void); void host_relaunch(int hosting, int players, int seat, const char *addr);
+void host_text_end(void); void host_text_begin_with(const char *s); void host_text_set(const char *s); uint32_t host_rom_hash(void); void host_relaunch(int hosting, int players, int seat, const char *addr);
 extern "C" void launch_save_join(const char *base, const char *addr);
 static char lobby_line[10][40]; static int lobby_nlines, lobby_on;
 int mods_lobby_lines(const char **out, int max)
@@ -2952,7 +3155,7 @@ enum { SH_IT = 100, SH_STUN = 101, SH_BEAM = 102,  /* beams: +0 green across, +1
 /* per-thread state of the per-pixel drawing (the zoom passes render lines on several threads, g4host.cpp; slot 0 =
    the main thread, 1.. = helpers). A slot number is passed in, not thread_local: MinGW emulates thread_local with a
    function call per access -- per pixel it made the Windows zoom 9x slower */
-typedef struct { int pic_id, pic_x, pic_y, pic_scale; int pal_pk; long c_frame[1024]; short c_pk[1024], c_mask[1024];
+typedef struct { int pic_id, pic_x, pic_y, pic_scale; int pal_pk; long c_frame[1024]; short c_pk[1024], c_mask[1024], c_lmask[1024];
                  long q_frame[4096]; signed char q_i[4096]; long m_frame; uint8_t busy[1024]; } pxctx_t;
 static pxctx_t pxc[16];
 const int *mods_pic(int slot) { return &pxc[slot & 15].pic_id; }   /* id, x, y, scale of the last pixel asked about */
@@ -3209,13 +3412,22 @@ void mods_music_set(const char *set)                     /* choose a music set (
     for (i = 0; i < MUS_SLOTS; i++) { if (mus_tab[i].pcm) music_track_free(&mus_tab[i]); mus_tried[i] = 0; }
     if (music_log()) fprintf(music_log(), "f%ld music: set \"%s\"\n", cur_frame, music_set_label(mus_set));
 }
+static uint32_t mcmd_from;                               /* the return address of the last stop (music log) */
 static void mus_follow(int what)                       /* the game's own music commands (see mcmd0..5) */
 {
     if (mus_cur < 0) return;
+    if (music_log() && what != 4 && what != 5) fprintf(music_log(), "f%ld music: game command %d (%s)", cur_frame, what, what == 3 ? "fade out" : what == 1 ? "stop" : what == 6 ? "quieter" : "full again");
+    if (music_log() && what != 4 && what != 5) fprintf(music_log(), what == 1 ? ", return %06X\n" : "\n", mcmd_from);
     if (what == 4) audio_music_pause(1);
     else if (what == 5) audio_music_pause(0);
-    else if (what == 3) { audio_music_fade(53267); mus_cur = -1; }   /* about a second */
-    else if (what == 1) music_mp3_stop();
+    else if (what == 3) { audio_music_fade(53267 * 156 / 60); mus_cur = -1; }   /* as the game's own fade: 13 steps x 12 frames = 2.6 s */
+    else if (what == 1) {                            /* a stop: faded too (user 2026-12-16, GIV Wind 10F: the top floor's stop at
+                                                        0x1C1A cut the MP3 off before the boss tune). Paused (quitting from the
+                                                        pause menu): at once, as the fade would wait for the pause to end */
+        if (audio_music_paused()) music_mp3_stop(); else { audio_music_fade(53267 * 156 / 60); mus_cur = -1; }
+    }
+    else if (what == 6) audio_music_duck(1);         /* 0x1F6BC: the Quest CAMP opens (0x102C6), the Orb question (0x16A32) */
+    else if (what == 7) audio_music_duck(0);         /* 0x1F6C6: back to full (0x10474, 0x16D5E) */
 }
 static void attract_clear(M68K *c)
 {
@@ -3434,9 +3646,11 @@ static int is_g2_record(uint32_t rec) { return level_set_g2 && rec >= G2_BASE &&
 
 static void (*orig_level_ptr)(M68K *);
 static int g2_active;                    /* the current level is a Gauntlet II maze (not a treasure room) */
+static int shop_g2_active(void) { return g2_active; }
 static long hero_frame = -100;            /* last frame a hero's routine (0x5C0A) ran */
 static long play_frame = -100;           /* last frame the game ran its play logic (0x3D9A tick) */
 static int in_talk_loop;
+extern long pause_end_frame;
 extern int in_pause_loop;                /* g4host.cpp: the pause loop is running */
 /* Gauntlet II's maze order (Arcade): from the exit 0x52DB2 and the step routine 0x52ECA. Mazes
    1-5 in turn; then each level moves on 1 maze, plus a skip (0-7, $90400E) once past maze 5; maze 6's
@@ -3776,6 +3990,7 @@ static void level_ptr(M68K *c)                           /* 0x40D8 */
            snprintf(map_label, sizeof map_label, "G4 %c%d", "AQBR"[mode & 3], lv); }
                                                          /* (always, as the other sets' lines: a player's report can name
                                                             the map from the log) */
+    if (horde_over) horde_unforce();                     /* (the game is over: the score page's backdrop) */
     if (horde_on && horde_over) horde_on = 0;            /* (user 2026-12-15: after the game over, G4's SCORE PER COIN page loads
                                                            a maze as its backdrop -- that was the Horde arena -- and Start stayed
                                                            blocked by coin_start's "a fallen hero stays out" on the title) */
@@ -4067,6 +4282,7 @@ static int g2_level_features(void)
                                                            marker 26 is also the poison's feature number, so a cider jug was
                                                            drawn in the top wall (user 2026-12-02/04, GII 95 screenshot) */
     inv_rule = (g2_cell[9] == 31 ? 1 : 0) | (g2_cell[10] == 32 ? 2 : 0); g2_cell[9] = g2_cell[10] = 0;
+    if (ed_on) inv_rule = 0;                             /* (MAZE EDITOR: hidden walls shown while editing; TEST PLAY hides them) */
     g2_wall_style = g2_cell[12] == 34 ? 0x100 | g2_aux[12] : 0; g2_cell[12] = 0; g2_aux[12] = 0;   /* Gauntlet II wall style (+ colour << 4;
                                                            0x100 = present: since 2026-12-04 every maze, styles 0-5 too) */
     g2_floor_style = g2_cell[13] == 35 ? 0x100 | g2_aux[13] : 0; g2_cell[13] = 0; g2_aux[13] = 0;   /* floor style (+ colour << 4) */
@@ -4830,7 +5046,7 @@ void mods_after_vblank(long frame)
     int p;
     {   extern int16_t g4_hero_class_tab[4]; uint16_t m = rd16(0xFFE838);   /* Battle: no character select (Quest has it
                                                            since 2026-11-28, user: "Gauntlet II character select in both quest modes") */
-        if (m == 2 && !getenv("G4CLASS")) for (p = 0; p < 4; p++) if (g4_hero_class_tab[p] >= 0) { g4_hero_class_tab[p] = -1; class_fields(p); } }
+        if (0 && m == 2 && !getenv("G4CLASS")) for (p = 0; p < 4; p++) if (g4_hero_class_tab[p] >= 0) { g4_hero_class_tab[p] = -1; class_fields(p); } }
     if (getenv("G4JUMPAT") && frame >= atol(getenv("G4JUMPAT")) && (frame - atol(getenv("G4JUMPAT"))) % 300 == 0 && g2_active) {   /* test aid: player 1 jumps 3 cells, every 5 s */
         uint32_t q = 0xFF0040; int cx = ((rd16(q + 2) + 8) >> 4) & 31, cy = ((rd16(q + 4) + 8) >> 4) & 31, k;
         static const int dd[4][2] = {{3, 0}, {-3, 0}, {0, 3}, {0, -3}};   /* onto free floor, as a teleport lands */
@@ -4863,9 +5079,9 @@ void mods_after_vblank(long frame)
     cur_frame = frame;
     g2_active = mods_enabled && level_set_g2 && g2_level_features();
     if (getenv("G4SELLOG") && frame >= atol(getenv("G4SELLOG")) && frame <= atol(getenv("G4SELLOG")) + 400 && frame % 20 == 0) {   /* test aid: hero selection */
-        int r; fprintf(stderr, "f%ld 79b=%d", frame, rd8(0xFFE79B));
+        int r; fprintf(stderr, "f%ld 79b=%d", frame, rd8(0xFFE79B)); fprintf(stderr, " 796=%d 82c=%d 838=%d", rd8(0xFFE796), rd8(0xFFE82C), rd16(0xFFE838));
         for (r = 0; r < 4; r++) { uint32_t q = rd32(0xFFEAFC + 4u * (uint32_t)r);
-            fprintf(stderr, " | %06X b4=%d d4=%d d0=%d da=%d 22=%02X 24=%02X", q, rd16(q + 0xB4), rd16(q + 0xD4), rd16(q + 0xD0), rd16(q + 0xDA), rd8(q + 0x22), rd8(q + 0x24)); }
+            fprintf(stderr, " | %06X b4=%d d4=%d d0=%d da=%d 22=%02X 24=%02X", q, rd16(q + 0xB4), rd16(q + 0xD4), rd16(q + 0xD0), rd16(q + 0xDA), rd8(q + 0x22), rd8(q + 0x24)); fprintf(stderr, " 61=%d 165=%d 68=%d 5a=%d", rd8(q + 0x61), rd8(q + 0x165), rd8(q + 0x68), rd16(q + 0x5A)); }
         fprintf(stderr, "\n");
     }
     if (getenv("G4POSLOG") && frame % (getenv("G4POSLOG")[0] == '1' ? 50 : atoi(getenv("G4POSLOG"))) == 0)           /* test aid: player 1's position */
@@ -5339,6 +5555,7 @@ static int tp_in_box(int ex, int ey)
     }
     return 1;
 }
+static int arc_tp_range;                                  /* > 0: only transporters within that many steps (across + down) */
 static int arc_tp_pick(int tx, int ty, int wx, int wy, int hx, int hy)
 {
     int e, k, best = -1, bestd = 1 << 30, bh = 0, bw = 0;
@@ -5348,6 +5565,7 @@ static int arc_tp_pick(int tx, int ty, int wx, int wy, int hx, int hy)
         if (!tp_in_box(ex, ey)) continue;
         if (rd8(0xFFE7B6)) { if (ddx > 16) ddx -= 32; else if (ddx < -16) ddx += 32; }   /* (wrapping mazes: the short way) */
         if (rd8(0xFFE7B7)) { if (ddy > 16) ddy -= 32; else if (ddy < -16) ddy += 32; }
+        if (arc_tp_range > 0 && abs(ddx) + abs(ddy) > arc_tp_range) continue;
         for (k = 0; k < 8 && !free_; k++) free_ = nes_side(ex, ey, k) >= 0;
         if (!free_) continue;
         d = abs(ddx) > abs(ddy) ? abs(ddx) : abs(ddy); dh = ddx * hx + ddy * hy; dw = ddx * wx + ddy * wy;
@@ -5399,18 +5617,22 @@ static void transporter(M68K *c)
                                                            other transporter, the way the hero walked in, is not plain floor
                                                            (there a NO MAGIC tile 03) -> then the Arcade rule (nearest
                                                            other one, out on any free side) */
+            arc_tp_range = 16;                            /* (user 2026-12-16, Q179 = Wind 7F: the far upper-right one sent the
+                                                           hero to the upper-left, 18 steps away -- Gauntlet 4's 0x6D92 searches
+                                                           16 rings only, so there it does nothing; the fallbacks keep to that) */
             if (mods_zoom_now() > 1000 || mods_pcam()) {  /* ZOOM / player cameras (user 2026-12-14, Q191 again, SEE ENTIRE
                                                            MAP): Gauntlet 4's rule then "goes" but its on-screen check puts
                                                            the hero back on the same transporter for ever -> the Arcade rule
                                                            only, as Arcade/Record do */
                 int r = arc_tp_go(c, pl);
                 if (getenv("G4TPDBG")) fprintf(stderr, "f%ld quest transporter (zoomed): arcade rule -> %d\n", cur_frame, r);
-                if (r) return;
+                if (r) { arc_tp_range = 0; return; }
             }
+            arc_tp_range = 0;
             orig_transporter(c);
             if (getenv("G4TPDBG")) fprintf(stderr, "f%ld quest transporter: G4 d0 %X B2 %d\n", cur_frame, c->d[0], rd16(pl + 0xB2));
             if (c->d[0] & 0x8000) return;                 /* (it went) */
-            {   int r = arc_tp_go(c, pl);
+            {   int r; arc_tp_range = 16; r = arc_tp_go(c, pl); arc_tp_range = 0;
                 if (getenv("G4TPDBG")) fprintf(stderr, "  arcade rule -> %d (box %d: %d %d %d %d)\n", r, tp_box_on[tp_box_p], tp_box[tp_box_p][0], tp_box[tp_box_p][1], tp_box[tp_box_p][2], tp_box[tp_box_p][3]); }
             return;
         }
@@ -5862,9 +6084,16 @@ static void pickup_step(M68K *c, int which)
     uint16_t pw_before[6] = {0}; int pk;
     if (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) for (pk = 0; pk < 6; pk++) pw_before[pk] = rd16(pl + 0x96 + 2u * (uint32_t)pk);
     int hp_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? (int)rd16(pl + 0xB8) : 0;
+    uint32_t hp_full_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? rd32(pl + 0xB6) : 0;
     uint32_t score_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? rd32(pl + 0xC6) : 0;
     int gold_before = (pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) ? rd16(pl + 0x12C) : 0;
     orig_pickup_fn[which](c);
+    if (which == 3 && mods_enabled && rd16(0xFFE838) == 0 && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) {   /* HEARTY FOOD (Arcade) */
+        int p = (int)((pl - 0xFF0040) / 0x2C4), lvl = shop_levels(p)[SB_START2] >> 6 & 3;
+        int32_t got = (int32_t)rd32(pl + 0xB6) - (int32_t)hp_full_before;
+        if (lvl && got > 0) { wr32(pl + 0xB6, (uint32_t)((int32_t)rd32(pl + 0xB6) + got * 10 * lvl / 100));
+            if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld shop: player %d hearty food +%d%%: %d -> %d\n", cur_frame, p, 10 * lvl, got, got + got * 10 * lvl / 100); }
+    }
     if (mods_quest_nes() && (which == 1 || which == 2) && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4) {
         /* GAUNTLET III: treasure gives 50% more gold (user 2026-11-27: 10%, then 50%; making up for the treasure rooms, which are
            gone). G4's treasure (0x76CA) adds 1-5 + $FFE860 to +$12C; the tenths carry over between pickups. */
@@ -6689,7 +6918,7 @@ static void hero_setup(M68K *c)                        /* 0x1D64A */
     orig_hero_setup(c);
     for (p = 0; p < 4; p++) class_fields(p);
 }
-static int class_select_mode(void) { uint16_t m = rd16(0xFFE838); return mods_enabled && (m == 0 || m == 1 || m == 3); }
+static int class_select_mode(void) { uint16_t m = rd16(0xFFE838); return mods_enabled && m <= 3; }   /* (Battle too since 2026-12-16, user) */
 static void (*orig_hero_up)(M68K *), (*orig_hero_down)(M68K *);
 static void quest_class_name(M68K *c, int slot);
 static void hero_step(M68K *c, int dir)
@@ -6965,8 +7194,8 @@ static void camp_opt_cursor(M68K *c, int slot)
     uint32_t pl = c->a[0]; int i, row0 = 5 * slot + 5;
     M68K save = *c;
     if (!arrow) { arrow = put_string(">"); blank = put_string(" "); }
-    for (i = 0; i < 5; i++)                           /* (items 0-2 and 4 on the left, 3 = SONGS on the right) */
-        camp_print(c, i == 3 ? 15 : 2, row0 + 1 + (i == 3 ? 0 : i == 4 ? 3 : i), rd16(pl + 0xD6), i == camp_opt_cur[slot] ? arrow : blank);
+    for (i = 0; i < 6; i++)                           /* (items 0-2 and 4 on the left, 3 = SONGS and 5 = ZOOM on the right) */
+        camp_print(c, i >= 3 && i != 4 ? 15 : 2, row0 + 1 + (i == 3 ? 0 : i == 4 ? 3 : i == 5 ? 2 : i), rd16(pl + 0xD6), i == camp_opt_cur[slot] ? arrow : blank);
     {   static uint32_t sure, exitl;                  /* the EXIT line: ARE YOU SURE? while asking */
         if (!sure) { sure = put_string("ARE YOU SURE? A:YES"); exitl = put_string("EXIT TO MENU       "); }
         camp_print(c, 3, row0 + 4, camp_sure[slot] ? (int)rd16(pl + 0xD6) : 2, camp_sure[slot] ? sure : exitl);
@@ -6975,14 +7204,14 @@ static void camp_opt_cursor(M68K *c, int slot)
 }
 static void camp_opt_page(M68K *c)                    /* the whole page, as 0x10DE6 draws Status2 */
 {
-    static uint32_t title, lab[4], hint[2], songs;
+    static uint32_t title, lab[4], hint[2], songs, zooml;
     static const char *labs[4] = {"MUSIC", "EFFECTS", "VOICE", "EXIT TO MENU"};
     uint32_t pl = c->a[0]; int slot = camp_slot(c), row0 = 5 * slot + 5, i;
     M68K save = *c;
     if (!title) {
         title = put_string("Options  ");
         for (i = 0; i < 4; i++) lab[i] = put_string(labs[i]);
-        hint[0] = put_string("A:+  B:-"); songs = put_string("SONGS");
+        hint[0] = put_string("A:+  B:-"); songs = put_string("SONGS"); zooml = put_string("ZOOM");
     }
     c->d[0] = 0; c->d[2] = 1; c->d[4] = 25; c->d[3] = (uint32_t)row0; c->d[5] = (uint32_t)row0 + 4;
     JSR(c, 0x01EF06, 0x01CE64);                       /* clear the band */
@@ -6991,7 +7220,8 @@ static void camp_opt_page(M68K *c)                    /* the whole page, as 0x10
     camp_sure[slot] = 0;
     for (i = 0; i < 4; i++) camp_print(c, 3, row0 + 1 + i, 2, lab[i]);
     camp_print(c, 16, row0 + 1, 2, songs);               /* (the set's name under it: g4host.cpp camp_opt_draw) */
-    camp_print(c, 16, row0 + 3, 2, hint[0]);
+    if (mods_zoom_menu(NULL) > 0) camp_print(c, 16, row0 + 3, 2, zooml);   /* (its value: g4host.cpp camp_opt_draw) */
+    else camp_print(c, 16, row0 + 3, 2, hint[0]);
     save.a[7] = c->a[7]; save.a[6] = c->a[6]; *c = save;
     camp_opt_cursor(c, slot);
     camp_opt_shown[slot] = 1;
@@ -7043,17 +7273,24 @@ static void camp_left(M68K *c)                        /* 5 -> 4 is the game's ow
     }
     orig_camp_left(c);
 }
+static int camp_opt_next(int cur, int d)              /* MUSIC EFFECTS VOICE SONGS [ZOOM] EXIT */
+{
+    static const int with[6] = {0, 1, 2, 3, 5, 4}, without[5] = {0, 1, 2, 3, 4};
+    int z = mods_zoom_menu(NULL) > 0, n = z ? 6 : 5, i, k = 0; const int *o = z ? with : without;
+    for (i = 0; i < n; i++) if (o[i] == cur) k = i;
+    return o[(k + d + n) % n];
+}
 static void camp_up(M68K *c)
 {
     int s = camp_slot(c);
     if (!on_opt(c)) { orig_camp_up(c); return; }
-    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 4) % 5; camp_opt_cursor(c, s); camp_sound(c);
+    camp_sure[s] = 0; camp_opt_cur[s] = camp_opt_next(camp_opt_cur[s], -1); camp_opt_cursor(c, s); camp_sound(c);
 }
 static void camp_down(M68K *c)
 {
     int s = camp_slot(c);
     if (!on_opt(c)) { orig_camp_down(c); return; }
-    camp_sure[s] = 0; camp_opt_cur[s] = (camp_opt_cur[s] + 1) % 5; camp_opt_cursor(c, s); camp_sound(c);
+    camp_sure[s] = 0; camp_opt_cur[s] = camp_opt_next(camp_opt_cur[s], +1); camp_opt_cursor(c, s); camp_sound(c);
 }
 static void camp_ac(M68K *c)
 {
@@ -7061,6 +7298,7 @@ static void camp_ac(M68K *c)
     if (!on_opt(c)) { orig_camp_ac(c); return; }
     if (camp_opt_cur[s] < 3) { host_volume_step(camp_opt_cur[s], +1); camp_sound(c); return; }
     if (camp_opt_cur[s] == 3) { host_music_set_step(+1); camp_sound(c); return; }
+    if (camp_opt_cur[s] == 5) { mods_zoom_step(+1); camp_sound(c); return; }
     if (!camp_sure[s]) { camp_sure[s] = 1; camp_opt_cursor(c, s); camp_sound(c); return; }   /* first press: ask */
     camp_sure[s] = 0;
     for (k = 0; k < 8; k++) wr8(c->a[5] - 8 + (uint32_t)k, 0);   /* every band closes: the camp ends */
@@ -7073,6 +7311,7 @@ static void camp_b(M68K *c)
     if (!on_opt(c)) { orig_camp_b(c); return; }
     if (camp_opt_cur[s] < 3) { host_volume_step(camp_opt_cur[s], -1); camp_sound(c); }
     else if (camp_opt_cur[s] == 3) { host_music_set_step(-1); camp_sound(c); }
+    else if (camp_opt_cur[s] == 5) { mods_zoom_step(-1); camp_sound(c); }
     else if (camp_sure[s]) { camp_sure[s] = 0; camp_opt_cursor(c, s); camp_sound(c); }   /* no */
 }
 static void hero_up(M68K *c)   { if (class_select_mode()) hero_step(c, -1); else orig_hero_up(c); }
@@ -7098,9 +7337,9 @@ static void mus_follow(int what);
 static void mcmd0(M68K *c) { if (!extract_music_active) { mus_follow(3); orig_mcmd[0](c); } }
 static void mcmd1(M68K *c) { if (!extract_music_active) { mus_follow(4); orig_mcmd[1](c); } }
 static void mcmd2(M68K *c) { if (!extract_music_active) { mus_follow(5); orig_mcmd[2](c); } }
-static void mcmd3(M68K *c) { if (!extract_music_active) orig_mcmd[3](c); }
-static void mcmd4(M68K *c) { if (!extract_music_active) orig_mcmd[4](c); }
-static void mcmd5(M68K *c) { if (!extract_music_active) { mus_follow(1); orig_mcmd[5](c); } }   /* 0x1F694: $FFF00C = 1 (stop) */
+static void mcmd3(M68K *c) { if (!extract_music_active) { mus_follow(6); orig_mcmd[3](c); } }
+static void mcmd4(M68K *c) { if (!extract_music_active) { mus_follow(7); orig_mcmd[4](c); } }
+static void mcmd5(M68K *c) { if (!extract_music_active) { mcmd_from = rd32(c->a[7]) & 0xFFFFFF; mus_follow(1); orig_mcmd[5](c); } }   /* 0x1F694: $FFF00C = 1 (stop) */
 static void sfx_b(M68K *c) { if (!extract_music_active) orig_sfx_b(c); }
 /* 0xFE00C: Gauntlet 4's music sequencer, run by the vblank (it plays the tune on the 68000 and
    writes the sound chip itself). While extracting, the attract loop's mute flag $FFF011 (= not
@@ -7214,6 +7453,11 @@ static void music_volume_watch(M68K *c)                  /* from play_tick: the 
     {   const char *e = getenv("G4MUSVOLAT");               /* test aid: G4MUSVOLAT=frame,volume[,frame,volume...] */
         while (e && *e) { long f = atol(e); const char *q = strchr(e, ','); if (!q) break;
             if (f == cur_frame) audio_vol_music = atoi(q + 1);
+            e = strchr(q + 1, ','); if (e) e++; } }
+    {   const char *e = getenv("G4MUSCMDAT");               /* test aid: G4MUSCMDAT=frame,command[,...] -- the recorded/MP3
+                                                           music follows that game command (3 fade, 6 quieter, 7 full, 1 stop) */
+        while (e && *e) { long f = atol(e); const char *q = strchr(e, ','); if (!q) break;
+            if (f == cur_frame) mus_follow(atoi(q + 1));
             e = strchr(q + 1, ','); if (e) e++; } }
     off = music_off();
     if (mus_set_changed) {                               /* a new music set: the tune asked for last, from it */
@@ -7771,7 +8015,12 @@ static const struct { uint8_t code; const char *name; } ed_pcs[] = {
     {0x3F, "FORCE FIELD"}, {0x01, "STUN TILE"}, {0x35, "KEY"}, {0x2E, "TREASURE"}, {0x2F, "LOCKED CHEST"}, {0x31, "FOOD"},
     {0x32, "FOOD (RANDOM)"}, {0x33, "POTION"}, {0x34, "POTION 2"}, {0x36, "INVISIBLE"}, {0x37, "REPULSIVE"},
     {0x38, "REFLECT SHOT"}, {0x39, "TRANSPORTABLE"}, {0x3A, "SUPER SHOTS"}, {0x3B, "INVULNERABLE"},
-    {0x12, "GHOST"}, {0x13, "GRUNT"}, {0x14, "DEMON"}, {0x15, "LOBBER"}, {0x16, "SORCERER"}, {0x18, "DEATH"},
+    {0x26 ^ 0x40, "EXTRA MAGIC"}, {0x27 ^ 0x40, "SHOT POWER"}, {0x28 ^ 0x40, "SHOT SPEED"}, {0x29 ^ 0x40, "FIGHT POWER"},
+    {0x2A ^ 0x40, "EXTRA ARMOR"}, {0x2B ^ 0x40, "EXTRA SPEED"},
+    {0x80 ^ 0x40, "GHOST 1"}, {0x81 ^ 0x40, "GHOST 2"}, {0x12, "GHOST 3"}, {0x88 ^ 0x40, "GRUNT 1"}, {0x89 ^ 0x40, "GRUNT 2"},
+    {0x13, "GRUNT 3"}, {0x90 ^ 0x40, "DEMON 1"}, {0x91 ^ 0x40, "DEMON 2"}, {0x14, "DEMON 3"}, {0xA0 ^ 0x40, "LOBBER 1"},
+    {0xA1 ^ 0x40, "LOBBER 2"}, {0x15, "LOBBER 3"}, {0x98 ^ 0x40, "SORCERER 1"}, {0x99 ^ 0x40, "SORCERER 2"}, {0x16, "SORCERER 3"},
+    {0x18, "DEATH"},
     {0x1A, "SUPER SORC."}, {0x19, "ACID PUDDLE"}, {0x1B, "IT"}, {0x3C, "DRAGON"},
     {0x1C, "GHOST GEN 1"}, {0x1D, "GHOST GEN 2"}, {0x1E, "GHOST GEN 3"}, {0x1F, "GRUNT GEN 1"}, {0x20, "GRUNT GEN 2"},
     {0x21, "GRUNT GEN 3"}, {0x22, "DEMON GEN 1"}, {0x23, "DEMON GEN 2"}, {0x24, "DEMON GEN 3"}, {0x25, "LOBBER GEN 1"},
@@ -7786,7 +8035,10 @@ static int ed_mouse_x = -1, ed_mouse_y = -1, ed_mouse_b, ed_mouse_prev;   /* (g4
    cell, then the real maze is rebuilt. D-pad: left/right one piece, up/down one row (ed_cols, from g4host's layout). C
    switches the d-pad to the cursor (A put, B erase: editing with a controller only). */
 static const struct { int first; const char *name; } ed_secs[] = {   /* the picker's groups (by ed_pcs order) */
-    {0, "WALLS"}, {12, "MAZE"}, {20, "ITEMS"}, {33, "MONSTERS"}, {43, "GENERATORS"}};
+    {0, "WALLS"}, {12, "MAZE"}, {20, "ITEMS"}, {39, "MONSTERS"}, {59, "GENERATORS"}};
+/* (GAUNTLET IV PIECES, user 2026-12-16: the six power potions and the weaker monsters -- the Gauntlet II pieces are level-3
+   monsters -- are Gauntlet 4 codes the Arcade remap table can hold; stored in mymazes.txt as code ^ 0x40 (always >= 0x40,
+   above every Gauntlet II code); g2_custom_record puts them straight into the record.) */
 #define ED_NSECS ((int)(sizeof ed_secs / sizeof ed_secs[0]))
 static int ed_row[128], ed_col[128], ed_have_pos;         /* each piece's place in the grid (g4host) */
 static int ed_cols = 12, ed_curs_mode, ed_cat_req = 1, ed_cat_busy, ed_cat_now, ed_mlx = -1, ed_mly = -1;
@@ -7824,7 +8076,36 @@ static const char *ed_piece_name(int code)
     int k; for (k = 0; k < ED_NPCS; k++) if (ed_pcs[k].code == code) return ed_pcs[k].name;
     return "?";
 }
-enum { EDM_TEST, EDM_SAVE, EDM_PREV, EDM_NEXT, EDM_NEW, EDM_WALL, EDM_WALLC, EDM_FLOOR, EDM_FLOORC, EDM_EXIT, EDM_N };
+enum { EDM_TEST, EDM_SAVE, EDM_PREV, EDM_NEXT, EDM_NEW, EDM_NAME, EDM_RULES, EDM_WALL, EDM_WALLC, EDM_FLOOR, EDM_FLOORC, EDM_DEL, EDM_EXIT, EDM_N };
+/* NAME / RULES / DELETE MAZE (user 2026-12-16). The rules are Gauntlet II's own maze rules, kept in header bytes 1-4 (the
+   rule long, as the arcade's; g2_custom_record turns them into the row-0 markers like the arcade mazes'): ed_view 3 = the
+   rules page, 4 = typing the name (keyboard through host_text_*, or the d-pad), 5 = "DELETE MAZE?" NO / YES. */
+static const struct { const char *name; uint32_t bit; const char *d1, *d2; } ed_rules[] = {
+    {"STUN SHOTS", 0x01, "SHOTS STUN", "OTHER PLAYERS"}, {"HURT SHOTS", 0x02, "SHOTS HURT", "OTHER PLAYERS"},
+    {"WRAP SIDES", 0x20, "LEFT EDGE", "MEETS RIGHT"}, {"WRAP UP/DN", 0x10, "TOP EDGE", "MEETS BOTTOM"},
+    {"OFF SCREEN", 0x80, "PLAYERS CAN", "GO OFF SCREEN"}, {"HIDE WALLS", 0x800000, "ALL WALLS ARE", "INVISIBLE"},
+    {"HIDE TRAPS", 0x80000000u, "TRAP WALLS", "INVISIBLE"}, {"CYCLE WALLS", 0x800, "TRAP WALLS", "COME AND GO"},
+    {"EXITS", 0, NULL, NULL}};
+#define ED_NRULES ((int)(sizeof ed_rules / sizeof ed_rules[0]))
+static const uint32_t ed_exit_val[5] = {0, 0x8000, 0x8040, 0x4000, 0x4040};   /* (0xC040 = the exit bits) */
+static const char *const ed_exit_name[5] = {"NORMAL", "ONE REAL", "FAKES", "MOVING", "MOVING+FAKES"};
+static const char *const ed_exit_d1[5] = {"ALL EXITS", "ONE WORKS,", "ONE WORKS,", "THE EXIT", "EXIT MOVES,"};
+static const char *const ed_exit_d2[5] = {"WORK", "OTHERS GO", "OTHERS FAKE", "MOVES AROUND", "OTHERS FAKE"};   /* (13 letters a line) */
+static int ed_rsel, ed_del_sel;
+static uint32_t ed_rule_get(const MyMaze *m) { return (uint32_t)m->hdr[1] << 24 | (uint32_t)m->hdr[2] << 16 | (uint32_t)m->hdr[3] << 8 | m->hdr[4]; }
+static void ed_rule_set(MyMaze *m, uint32_t r) { m->hdr[1] = (uint8_t)(r >> 24); m->hdr[2] = (uint8_t)(r >> 16); m->hdr[3] = (uint8_t)(r >> 8); m->hdr[4] = (uint8_t)r; }
+static int ed_exit_idx(const MyMaze *m) { int k; uint32_t v = ed_rule_get(m) & 0xC040; for (k = 0; k < 5; k++) if (ed_exit_val[k] == v) return k; return 0; }
+#define ED_NAME_MAX 12
+static const char ed_name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-!?.";
+static void ed_name_clean(const char *in, char *out)    /* capitals, digits and - ! ? . only; 12 at most */
+{
+    int n = 0;
+    for (; *in && n < ED_NAME_MAX; in++) {
+        int ch = *in >= 'a' && *in <= 'z' ? *in - 32 : *in;
+        if (ch && strchr(ed_name_chars, ch)) out[n++] = (char)ch;
+    }
+    out[n] = 0;
+}
 /* The looks by NAME (user 2026-12-14: "show the wall and floor names instead of numbers"). Gauntlet II has no names for
    them: these describe the pictures (each style and colour set looked at in the editor). Wall styles 9-15 repeat 6-8 (6 = 11,
    7 = 12, 8 = 9 10 13 14 15: the same blocks) and floors 9-15 draw nothing, so the menu steps through 0-8 only; a maze saved
@@ -7857,6 +8138,9 @@ static void ed_menu_text(int k, char *o, size_t n)
     case EDM_PREV: snprintf(o, n, "PREV MAZE"); break;
     case EDM_NEXT: snprintf(o, n, "NEXT MAZE"); break;
     case EDM_NEW: snprintf(o, n, "NEW MAZE"); break;
+    case EDM_NAME: snprintf(o, n, "NAME"); break;
+    case EDM_RULES: snprintf(o, n, "RULES"); break;
+    case EDM_DEL: snprintf(o, n, "DELETE MAZE"); break;
     case EDM_WALL: snprintf(o, n, "WALLS"); break;
     case EDM_WALLC: snprintf(o, n, "WALL COLOUR"); break;
     case EDM_FLOOR: snprintf(o, n, "FLOOR"); break;
@@ -7948,8 +8232,56 @@ static void ed_loop(M68K *c)
                     if (my_n < MY_MAX) { char nm[24]; snprintf(nm, sizeof nm, "MAZE %d", my_n + 1); my_blank(&my_mz[my_n], nm); ed_cur = my_n++; ed_dirty = 1; ed_rebuild(c); }
                     ed_view = 0; break;
                 case EDM_EXIT: my_save(); ed_dirty = 0; ed_on = 0; quit = 1; break;
+                case EDM_NAME: ed_view = 4; host_text_begin_with(my_mz[ed_cur].name); break;
+                case EDM_RULES: ed_view = 3; ed_rsel = 0; break;
+                case EDM_DEL: ed_view = 5; ed_del_sel = 0; break;
                 default: break;
                 }
+            }
+        } else if (ed_view == 3) {                       /* RULES: up/down pick, left/right or A switch, B back */
+            MyMaze *m = &my_mz[ed_cur];
+            if (mv && dy) ed_rsel = (ed_rsel + dy + ED_NRULES) % ED_NRULES;
+            if ((mv && dx) || (pressed & (0x40 | 0x20))) {
+                uint32_t r = ed_rule_get(m);
+                if (!ed_rules[ed_rsel].bit) {            /* EXITS: the next way */
+                    int k = (ed_exit_idx(m) + (dx < 0 ? 4 : 1)) % 5;
+                    r = (r & ~0xC040u) | ed_exit_val[k];
+                } else {
+                    r ^= ed_rules[ed_rsel].bit;
+                    if ((r & 3) == 3) r &= ~(ed_rules[ed_rsel].bit ^ 3u);   /* (stun and hurt: one or the other) */
+                }
+                ed_rule_set(m, r); ed_dirty = 1; ed_rebuild(c);
+            }
+            if (pressed & (0x10 | 0x80)) { ed_view = 2; ed_sel = EDM_RULES; }
+        } else if (ed_view == 4) {                       /* NAME: the keyboard types; d-pad: up/down the last letter, right
+                                                           adds one, left takes one away; A / Start done, B back */
+            char t[64], u[64]; int st = host_text_state(), l;
+            ed_name_clean(host_text(), t); l = (int)strlen(t);
+            if (mv && dx > 0 && l < ED_NAME_MAX) { t[l++] = 'A'; t[l] = 0; }
+            else if (mv && dx < 0 && l) t[--l] = 0;
+            else if (mv && dy) {
+                const char *q; int i, nc = (int)strlen(ed_name_chars);
+                if (!l) { t[l++] = ' '; t[l] = 0; }
+                q = strchr(ed_name_chars, t[l - 1]); i = q ? (int)(q - ed_name_chars) : 0;
+                t[l - 1] = ed_name_chars[(i - dy + nc) % nc];    /* (up = A..Z order) */
+            }
+            snprintf(u, sizeof u, "%s", host_text());
+            if (strcmp(u, t)) host_text_set(t);
+            if (st > 0 || (pressed & (0x40 | 0x80))) {
+                char *e = t + strlen(t); while (e > t && e[-1] == ' ') *--e = 0;
+                if (t[0] && strcmp(t, my_mz[ed_cur].name)) { snprintf(my_mz[ed_cur].name, sizeof my_mz[0].name, "%s", t); ed_dirty = 1; }
+                host_text_end(); ed_view = 2; ed_sel = EDM_NAME;
+            } else if (st < 0 || (pressed & 0x10)) { host_text_end(); ed_view = 2; ed_sel = EDM_NAME; }
+        } else if (ed_view == 5) {                       /* DELETE MAZE? NO / YES */
+            if (mv && dy) ed_del_sel ^= 1;
+            if (pressed & 0x10) { ed_view = 2; ed_sel = EDM_DEL; }
+            else if (pressed & (0x40 | 0x20 | 0x80)) {
+                if (ed_del_sel) {
+                    memmove(&my_mz[ed_cur], &my_mz[ed_cur + 1], sizeof my_mz[0] * (size_t)(my_n - ed_cur - 1));
+                    if (--my_n <= 0) { my_blank(&my_mz[0], "MAZE 1"); my_n = 1; }
+                    if (ed_cur >= my_n) ed_cur = my_n - 1;
+                    ed_dirty = 1; ed_rebuild(c); ed_cat_req = 1; ed_view = 0;
+                } else { ed_view = 2; ed_sel = EDM_DEL; }
             }
         } else {                                         /* the maze */
             if (mv && ed_curs_mode) { ed_x = (ed_x + dx + 32) & 31; ed_y = ed_y + dy < 1 ? 31 : ed_y + dy > 31 ? 1 : ed_y + dy; }
@@ -7978,6 +8310,16 @@ static void ed_loop(M68K *c)
 }
 int mods_editor_on(void) { return ed_on; }
 int mods_editor_mode(void) { return ed_mode && level_my; }
+/* (user 2026-12-15: "trap walls and secret walls appear indistinguishable" -- in the editor only, g4host tints them:
+   1 = secret wall, 2-4 = trap wall group 1-3 (user 2026-12-16: "each trap wall group its own shade"); the catalogue's maze too, so the picker's pictures match) */
+int mods_editor_cell_tint(int cell)
+{
+    int v;
+    if (!ed_on || cell < 0 || cell >= 1024) return 0;
+    v = my_mz[ed_cur].map[cell];
+    if (v >= 0x0A && v <= 0x0C) return 2 + (v - 0x0A);  /* trap floor tiles: the shade of the wall group they open (user 2026-12-16) */
+    return v == 0x04 ? 1 : (v >= 0x07 && v <= 0x09) ? 2 + (v - 0x07) : 0;   /* (trap walls: 2, 3, 4 = groups 1, 2, 3) */
+}
 void mods_editor_resume(void) { if (ed_mode && level_my) ed_resume_req = 1; }
 int mods_editor_quit_take(void) { int q = ed_quit_req; ed_quit_req = 0; return q; }
 void mods_editor_mouse(int cx, int cy, int buttons) { ed_mouse_x = cx; ed_mouse_y = cy; ed_mouse_b = buttons; }
@@ -8008,7 +8350,7 @@ int mods_editor_section(int k, const char **name)       /* piece k's group, and 
 int mods_editor_catalog_now(void) { return ed_cat_now; }
 int mods_editor_catalog_busy(void) { return ed_cat_busy; }
 void mods_editor_catalog_request(void) { ed_cat_req = 1; }
-int mods_editor_menu_open(void) { return ed_on && ed_view == 2; }
+int mods_editor_menu_open(void) { return ed_on && ed_view >= 2; }
 int mods_editor_lines(char (*l)[16], int max)           /* the panel's text while editing */
 {
     int n = 0, k;
@@ -8019,9 +8361,27 @@ int mods_editor_lines(char (*l)[16], int max)           /* the panel's text whil
         EL("");
         for (k = 0; k < EDM_N; k++) {
             char t[16]; ed_menu_text(k, t, sizeof t); EL("%c%s", k == ed_sel ? '>' : ' ', t);
-            ed_menu_value(k, t, sizeof t); if (t[0]) EL("%s", t);   /* (a look: its name on the line below) */
+            if (k == ed_sel) { ed_menu_value(k, t, sizeof t); if (t[0]) EL(" %s", t); }   /* (the chosen look: its name below;
+                                                           the panel has room for one) */
         }
         EL(""); EL("B BACK");
+    } else if (ed_view == 3) {
+        const MyMaze *m = &my_mz[ed_cur]; uint32_t r = ed_rule_get(m); int x = ed_exit_idx(m);
+        EL(""); EL("RULES (*=ON)");
+        for (k = 0; k < ED_NRULES; k++) EL("%c%c%s", k == ed_rsel ? '>' : ' ', ed_rules[k].bit && (r & ed_rules[k].bit) ? '*' : ' ', ed_rules[k].name);
+        EL("");
+        if (ed_rules[ed_rsel].bit) { EL(" <%s>", r & ed_rules[ed_rsel].bit ? "ON" : "OFF"); EL("%s", ed_rules[ed_rsel].d1); EL("%s", ed_rules[ed_rsel].d2); }
+        else { EL("<%s>", ed_exit_name[x]); EL("%s", ed_exit_d1[x]); EL("%s", ed_exit_d2[x]); }
+        EL(""); EL("A CHANGE"); EL("B BACK");
+    } else if (ed_view == 4) {
+        static int blink; blink++;
+        EL(""); EL("NAME:"); EL("%.12s%s", host_text(), (blink / 20) % 2 ? "-" : ""); EL("");
+        EL("TYPE IT, THEN"); EL("ENTER"); EL("ESC: CANCEL"); EL("");
+        EL("OR THE D-PAD:"); EL("UP/DN LETTER"); EL("RIGHT ADD"); EL("LEFT REMOVE"); EL("A DONE"); EL("B CANCEL");
+    } else if (ed_view == 5) {
+        EL(""); EL("DELETE MAZE"); EL("%d?", ed_cur + 1); EL("");
+        EL("%cNO", ed_del_sel ? ' ' : '>'); EL("%cYES", ed_del_sel ? '>' : ' ');
+        EL(""); EL("A CHOOSE"); EL("B BACK");
     } else {                                             /* (a line "\1": the picker's grid goes there; g4host) */
         EL(">%.12s", ed_pcs[ed_piece].name);
         EL("\1");
@@ -8590,7 +8950,8 @@ static int wall05_px_at(int pk, int style, int mask, int x, int y, int *sx, int 
    g2pic_180.png .. g2pic_185.png (the whole sheet x scale) replaces them. In a palette pack (pack.txt "colours =
    palette") those hold colour numbers (R = number x 17, G = shade) and are coloured with the maze's wall colours
    (mods_wall_colours); in other packs they are drawn as they are. A pack without them gets the sheet enlarged here
-   (mods_wall_sheet_up: Scale2x on the colour numbers, as the upscaled pack does for Gauntlet 4's tiles). */
+   (mods_wall_sheet_up: xBR on the colour numbers since 2026-12-15, user "start on the true HD walls" -- XBLA has none,
+   see CLAUDE.md (55); it was Scale2x, as the upscaled pack does for Gauntlet 4's tiles). */
 static int wall_colset = -1, wall_pal_pk = -1;
 int mods_wall_colours(uint32_t pal[16])
 {
@@ -8615,6 +8976,79 @@ static void wall_scale2x(const uint8_t *in, int w, int h, uint8_t *out)   /* Sca
         o[2 * w + 1] = (B == D && B != A && D != C) ? D : P;
     }
 }
+static inline uint8_t xbr_at(const uint8_t *in, int w, int h, int x, int y, int r, int dx, int dy)
+{
+    int ex, ey;
+    switch (r) { case 0: ex = dx; ey = dy; break; case 1: ex = -dy; ey = dx; break; case 2: ex = -dx; ey = -dy; break; default: ex = dy; ey = -dx; break; }
+    x += ex; y += ey; x = x < 0 ? 0 : x >= w ? w - 1 : x; y = y < 0 ? 0 : y >= h ? h - 1 : y;
+    return in[y * w + x];
+}
+/* xBR (Hyllian's level-2 rules, no colour mixing): each pixel's four corners look at a 5x5 window and decide whether an
+   edge cuts the corner -- at 45 degrees, shallow or steep -- and the cut part takes the neighbour's colour. Unlike
+   Scale2x it follows long slopes, so diagonals come out as straight lines, not 2x2 steps. Colour numbers have no
+   colour of their own, so the distance between two numbers (wall_xbr_dist) is the average YUV distance over every
+   wall colour set (picture 157); equal numbers = 0. Any output size (2x..8x) at once, by the corners' line shapes. */
+static uint16_t wall_xbr_d[16][16]; static int wall_xbr_have;
+static void wall_xbr_dist(void)
+{
+    int pk = g2pic_find(157), a, b, r, rows;
+    if (wall_xbr_have) return;
+    wall_xbr_have = 1;
+    rows = pk >= 0 ? g2pic[pk].h : 0;
+    for (a = 0; a < 16; a++) for (b = 0; b < 16; b++) {
+        double t = 0;
+        if (a == b) { wall_xbr_d[a][b] = 0; continue; }
+        if (!rows) { wall_xbr_d[a][b] = 1000; continue; }
+        for (r = 0; r < rows; r++) {
+            const uint8_t *p = g2pic[pk].px + (r * 16 + a) * 4, *q = g2pic[pk].px + (r * 16 + b) * 4;
+            double dr = p[0] - q[0], dg = p[1] - q[1], db = p[2] - q[2];
+            double y = .299 * dr + .587 * dg + .114 * db, u = -.169 * dr - .331 * dg + .5 * db, v = .5 * dr - .419 * dg - .081 * db;
+            t += 48 * fabs(y) + 7 * fabs(u) + 6 * fabs(v);
+        }
+        t /= rows; wall_xbr_d[a][b] = (uint16_t)(t < 1 ? 1 : t > 60000 ? 60000 : t);   /* (different numbers never 0) */
+    }
+}
+static void wall_xbr(const uint8_t *in, int w, int h, int n, uint8_t *out)   /* w x h -> wn x hn, edges repeat */
+{
+    int x, y, r, i, j;
+    #define XD(a, b) ((int)wall_xbr_d[(a) & 15][(b) & 15])
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int kind[4];                                     /* per corner: 0 none, bit0 45 deg, bit1 shallow, bit2 steep */
+        uint8_t col[4], E = in[y * w + x];
+        for (r = 0; r < 4; r++) {
+            /* the window turned so that this corner is the bottom-right one: offset (dx,dy) -> R_r(dx,dy) */
+            #define P(dx, dy) xbr_at(in, w, h, x, y, r, dx, dy)
+            uint8_t A = P(-1,-1), B = P(0,-1), C = P(1,-1), D = P(-1,0), F = P(1,0), G = P(-1,1), H = P(0,1), I = P(1,1);
+            uint8_t C4 = P(2,-1), F4 = P(2,0), I4 = P(2,1), G5 = P(-1,2), H5 = P(0,2), I5 = P(1,2);
+            (void)A; (void)C4; (void)G5;
+            #undef P
+            kind[r] = 0;
+            if (E == F || E == H) continue;
+            int e = XD(E,C) + XD(E,G) + XD(I,H5) + XD(I,F4) + 4 * XD(H,F);
+            int ii = XD(H,D) + XD(H,I5) + XD(F,I4) + XD(F,B) + 4 * XD(E,I);
+            if (!(e < ii && ((F != B && H != D) || (E == I && F != I4 && H != I5) || E == G || E == C))) continue;
+            col[r] = XD(E,F) <= XD(E,H) ? F : H;
+            kind[r] = 1;
+            if (2 * XD(F,G) <= XD(H,C) && E != G && D != G) kind[r] |= 2;
+            if (XD(F,G) >= 2 * XD(H,C) && E != C && B != C) kind[r] |= 4;
+        }
+        for (j = 0; j < n; j++) for (i = 0; i < n; i++) {
+            double cu = (i + .5) / n - .5, cv = (j + .5) / n - .5; uint8_t v = E;
+            for (r = 0; r < 4; r++) {
+                double a, b;
+                if (!kind[r]) continue;
+                switch (r) { case 0: a = cu; b = cv; break;     /* inverse of R_r */
+                             case 1: a = cv; b = -cu; break;
+                             case 2: a = -cu; b = -cv; break;
+                             default: a = -cv; b = cu; break; }
+                a += .5; b += .5;
+                if (a + b > 1.49 || ((kind[r] & 2) && a / 2 + b > 1.01) || ((kind[r] & 4) && a + b / 2 > 1.01)) { v = col[r]; break; }
+            }
+            out[(y * n + j) * (w * n) + x * n + i] = v;
+        }
+    }
+    #undef XD
+}
 const uint8_t *mods_wall_sheet_up(int id, int scale)   /* the sheet of picture id (180-185) x scale, palette format */
 {
     /* (asked from every draw thread at once: built under a lock, once per style and scale, and never freed --
@@ -8628,19 +9062,23 @@ const uint8_t *mods_wall_sheet_up(int id, int scale)   /* the sheet of picture i
     if ((pk = g2pic_find(id)) < 0) return NULL;
     h = g2pic[pk].h;
     a = (uint8_t *)calloc((size_t)w * h * 64, 1); b = (uint8_t *)malloc((size_t)w * h * 64);
-    for (sc = 1; sc * 2 <= scale; sc *= 2) ;
+    sc = scale;
+    if (getenv("G4WALLSCALE2X")) for (sc = 1; sc * 2 <= scale; sc *= 2) ;   /* (test aid: the old Scale2x, to compare) */
+    wall_xbr_dist();
     {   int tx, ty;                                      /* tile by tile (its edges repeat): the sheet's neighbours are
                                                            unrelated tiles */
         uint8_t t0[64 * 64], t1[64 * 64];
         for (ty = 0; ty < h / 8; ty++) for (tx = 0; tx < 16; tx++) {
             int ts = 8, i, j;
             for (j = 0; j < 8; j++) for (i = 0; i < 8; i++) t0[j * 8 + i] = g2pic[pk].px[((ty * 8 + j) * w + tx * 8 + i) * 4] & 15;
-            while (ts < 8 * sc) { wall_scale2x(t0, ts, ts, t1); memcpy(t0, t1, (size_t)(4 * ts * ts)); ts *= 2; }
+            if (sc == scale && !getenv("G4WALLSCALE2X")) { wall_xbr(t0, 8, 8, sc, t1); memcpy(t0, t1, (size_t)(64 * sc * sc)); ts = 8 * sc; }
+            else while (ts < 8 * sc) { wall_scale2x(t0, ts, ts, t1); memcpy(t0, t1, (size_t)(4 * ts * ts)); ts *= 2; }
             for (j = 0; j < ts; j++) for (i = 0; i < ts; i++) a[(ty * ts + j) * (w * sc) + tx * ts + i] = t0[j * ts + i];
         }
     }
     out = (uint8_t *)malloc((size_t)w * h * scale * scale * 4);
-    for (y = 0; y < h * scale; y++) for (x = 0; x < w * scale; x++) {   /* (3, 5-7: the nearest of the 2x/4x picture) */
+    for (y = 0; y < h * scale; y++) for (x = 0; x < w * scale; x++) {   /* (xBR: sc = scale; the Scale2x test aid: the nearest
+                                                           of the 2x/4x picture) */
         uint8_t v = a[(y * sc / scale) * (w * sc) + x * sc / scale], *o = out + ((size_t)y * w * scale + x) * 4;
         o[0] = (uint8_t)(v * 17); o[1] = 128; o[2] = 0; o[3] = 255;
     }
@@ -8654,6 +9092,46 @@ const uint8_t *mods_wall_sheet_up(int id, int scale)   /* the sheet of picture i
     cache[k][scale].store(out, std::memory_order_release);
     return out;
 }
+/* 16-BIT WALLS (user 2026-12-16: "Gauntlet II's wall textures as a 16-bit GFX update"; chose an auto-shaded remaster,
+   walls first, a switch in the options): the Gauntlet II wall art keeps its shapes and colour sets, and each wall cell
+   gets Mega Drive-style depth from its 8 neighbours -- light on the sides open to the top and left, shadow on the sides
+   open to the bottom and right, 3 pixels deep, and the inside corners. Display only (online-safe). The pause menu's
+   WALLS line switches it; saved in launcher.cfg (walls=). Graphics packs get the same shading (mods_pic scale). */
+int mods_walls16 = 1;
+static long wall16_seen = -1000, cur_frame_px;                       /* the last frame a Gauntlet II wall was drawn (pause menu line) */
+int mods_g2_walls_here(long frame) { return frame - wall16_seen < 60; }
+static int wall16_shade(int m, int x, int y)          /* m: neighbours NW N NE W E SW S SE = bits 0-7; -> brightness x 256 */
+{
+    static const int hi[4] = {120, 72, 36, 14}, lo[4] = {-110, -72, -40, -16};
+    int s = 256;
+    if (!mods_walls16) return 256;
+    if (!(m & 0x02) && y < 4) s += hi[y];
+    if (!(m & 0x08) && x < 4) s += hi[x];
+    if (!(m & 0x40) && y > 11) s += lo[15 - y];
+    if (!(m & 0x10) && x > 11) s += lo[15 - x];
+    if ((m & 0x0A) == 0x0A && !(m & 0x01) && x < 4 && y < 4) s += hi[x > y ? x : y];   /* inside corners */
+    if ((m & 0x50) == 0x50 && !(m & 0x80) && x > 11 && y > 11) s += lo[15 - (x < y ? x : y)];
+    return s < 40 ? 40 : s > 480 ? 480 : s;
+}
+uint32_t mods_shade_rgb(uint32_t c, int s)            /* brightness s / 256: darker = scaled, lighter = scaled + a little
+                                                           lift (keeps the colour's hue; towards white turned dark walls grey) */
+{
+    uint32_t o = 0; int ch;
+    if (s == 256) return c;
+    for (ch = 16; ch >= 0; ch -= 8) {
+        int v = (int)((c >> ch) & 255);
+        v = s < 256 ? v * s / 256 : v * s / 256 + (s - 256) / 6;
+        o |= (uint32_t)(v > 255 ? 255 : v) << ch;
+    }
+    return o;
+}
+static uint32_t wall16_out(pxctx_t *C, int cell, int x, int y, const uint8_t *q)
+{
+    int s = wall16_shade(C->c_lmask[cell], x, y);
+    wall16_seen = cur_frame_px;
+    C->pic_scale = s;
+    return 0x1000000u | mods_shade_rgb((uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2], s);
+}
 static void wall_dump(int pk, int id)                    /* --dump-tiles: the sheet in palette format (a pack's start) */
 {
     static uint8_t done[6]; int k = id - 180, i, n; uint8_t *o;
@@ -8665,6 +9143,7 @@ static void wall_dump(int pk, int id)                    /* --dump-tiles: the sh
 uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
 {
     pxctx_t *C = &pxc[slot & 15];
+    cur_frame_px = frame;
     int f, x = wx & 15, y = wy & 15;
     if (!slot) mods_overlay_calls++;                    /* (main thread only: a counter every zoom helper bumps per pixel
                                                            made 16 threads slower than 1 -- 2026-12-08) */
@@ -8701,7 +9180,7 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
                     const uint8_t *q = g2pic[C->pal_pk].px + (colset * 16 + v) * 4;
                     wall_colset = colset; wall_pal_pk = C->pal_pk;
                     if (style >= 6) pic_pk(C, pk, x, y); else pic_at(C, 180 + style, wsx, wsy);
-                    return 0x1000000u | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+                    return wall16_out(C, cell, x, y, q);
                 }
                 goto no_wall;
             }
@@ -8709,11 +9188,9 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
             int wk = rd8(0xFFE246 + (uint32_t)cell);
             if (wk >= 0x09 && wk <= 0x0C && !wall_hidden(cell)) {   /* plain and trap walls (Gauntlet II draws trap
                                                                        walls like the others; user 2026-11-27) */
-                int blk, pk;
+                int blk, pk, n = 0;
                 if (C->pal_pk <= 0) C->pal_pk = g2pic_find(157);   /* (a table look-up: cheap) */
-                if (style < 6) {                           /* by the 8 neighbours (g2walls.cpp g2_wall_tables): the
-                                                           style's tile sheet 180+ and table 186+ */
-                    int n = 0, k = 0, dx, dy, c;
+                {   int k = 0, dx, dy, c;                   /* the 8 neighbours (also the 16-bit shading's) */
                     for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
                         int nc;
                         if (!dx && !dy) continue;
@@ -8721,6 +9198,10 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
                         if (c >= 0x09 && c < 0x13 && !wall_hidden(nc)) n |= 1 << k;
                         k++;
                     }
+                    C->c_lmask[cell] = (short)n;
+                }
+                if (style < 6) {                           /* by the 8 neighbours (g2walls.cpp g2_wall_tables): the
+                                                           style's tile sheet 180+ and table 186+ */
                     pk = g2pic_find(180 + style);
                     C->c_pk[cell] = (short)pk; C->c_mask[cell] = (short)n;
                     if (pk >= 0 && C->pal_pk >= 0) {
@@ -8729,12 +9210,12 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
                         wall_colset = colset; wall_pal_pk = C->pal_pk;
                         pic_at(C, 180 + style, wsx, wsy);
                         if (pack_dumping) wall_dump(pk, 180 + style);
-                        return 0x1000000u | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+                        return wall16_out(C, cell, x, y, q);
                     }
                     goto no_wall;
                 } else if (style == 6 || style == 11) {    /* by the 4 straight neighbours (Gauntlet II's majority pick) */
                     static const int shape[16] = {9, 10, 0, 13, 5, 3, 11, 7, 4, 14, 1, 2, 12, 8, 6, 15};
-                    int n = 0, c;
+                    int c; n = 0;
 #define WALLAT(xx, yy) (c = rd8(0xFFE246 + (uint32_t)((((yy) & 31) * 32) + ((xx) & 31))), c >= 0x09 && c < 0x13)
                     if (WALLAT(cx, cy - 1)) n |= 1;
                     if (WALLAT(cx + 1, cy)) n |= 2;
@@ -8752,7 +9233,7 @@ uint32_t mods_overlay_px(int wx, int wy, long frame, int slot)
                     int v = g2pic[pk].px[(y * 16 + x) * 4];
                     const uint8_t *q = g2pic[C->pal_pk].px + (colset * 16 + v) * 4;
                     pic_pk(C, pk, x, y);
-                    return 0x1000000u | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+                    return wall16_out(C, cell, x, y, q);
                 }
             }
         }
@@ -9036,6 +9517,16 @@ static void player_damage(M68K *c)
         if (rd16(pl + 0xC0)) tc_inv[p] = 0;                /* hurt (goal 8) */
     }
     if (mods_enabled && rd16(0xFFE838) == 0 && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4 && !((pl - 0xFF0040) % 0x2C4)
+        && !shop_levels((int)((pl - 0xFF0040) / 0x2C4))[SB_NODRAIN] && (shop_levels((int)((pl - 0xFF0040) / 0x2C4))[SB_START2] & 3)) {
+        /* SHOP "SLOWER DRAIN" (Arcade, user 2026-12-17): of the frames that drain without damage, 1 in 4 (25%) or 1 in 2
+           (50%) keeps its health. The count is per player and runs the same on every online copy. */
+        static unsigned drained[4]; int p = (int)((pl - 0xFF0040) / 0x2C4), lvl = shop_levels(p)[SB_START2] & 3;
+        int32_t hp0 = (int32_t)rd32(pl + 0xB6); int hurt = rd16(pl + 0xC0) != 0;
+        orig_damage(c);
+        if (!hurt && (int32_t)rd32(pl + 0xB6) < hp0 && ++drained[p] % (lvl == 1 ? 4 : 2) == 0) wr32(pl + 0xB6, (uint32_t)hp0);
+        return;
+    }
+    if (mods_enabled && rd16(0xFFE838) == 0 && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4 && !((pl - 0xFF0040) % 0x2C4)
         && shop_levels((int)((pl - 0xFF0040) / 0x2C4))[SB_NODRAIN]) {   /* SHOP "NO HEALTH DRAIN" (Arcade): 0x52BE takes
                                                            the time drain d5 + the damage $C0; a frame without damage keeps its health */
         int32_t hp0 = (int32_t)rd32(pl + 0xB6); int hurt = rd16(pl + 0xC0) != 0;
@@ -9192,6 +9683,52 @@ static int zoom_tier_f(void)                             /* the zoom the joined 
     if (ultimate()) t = 0;
     return t <= 0 ? 0 : t >= SHOP_ZOOM_N ? 512 * 1000 / 224 : 1000 + 50 * t;
 }
+/* ZOOM IN MID-GAME (user 2026-12-15): a ZOOM line in the pause menu (Arcade, g4host.cpp) and in CAMP > Options (Quest).
+   The game's zoom is the highest that a joined player owns and has switched on (zoom_tier_f), so the line shows that
+   and steps it from OFF up to the highest owned; the step is written to every joined player's shop setting (the same
+   "use" level as the shop's ON/OFF page, capped by what each owns) and saved. Offline only: online the zoom is part of
+   the game state every copy must share (a wider view wakes more monsters). */
+static int zoom_menu_m(void)                             /* 0 Arcade, 1 Quest, -1 no ZOOM line */
+{
+    uint16_t m = rd16(0xFFE838);
+    if (!mods_enabled || mods_online || (m != 0 && m != 1) || rd8(0xFFE820) || ed_on || ed_mode || ultimate() || horde_on) return -1;
+    return m;
+}
+int mods_zoom_menu(int *cur)                             /* -> the highest zoom owned by a joined player (0 = no line) */
+{
+    int m = zoom_menu_m(), p, best = 0, now = 0;
+    if (m < 0) return 0;
+    shop_load();
+    for (p = 0; p < 4; p++) {
+        const ShopProf *s = &shop_p[p]; int own, use;
+        if (!rd16(0xFF0040 + 0x2C4u * (uint32_t)p + 0xD0)) continue;
+        own = m ? s->q_zoom : s->a_zoom; use = m ? s->use_qzoom : s->use_azoom;
+        if (own > best) best = own;
+        if ((use < own ? use : own) > now) now = use < own ? use : own;
+    }
+    if (cur) *cur = now;
+    return best;
+}
+void mods_zoom_step(int d)
+{
+    int m = zoom_menu_m(), cur = 0, best = mods_zoom_menu(&cur), v, p;
+    if (m < 0 || best <= 0) return;
+    v = cur + d; if (v < 0) v = 0; if (v > best) v = best;
+    if (v == cur) return;
+    for (p = 0; p < 4; p++) {
+        ShopProf *s = &shop_p[p]; int own = m ? s->q_zoom : s->a_zoom; uint8_t *use = m ? &s->use_qzoom : &s->use_azoom;
+        if (!rd16(0xFF0040 + 0x2C4u * (uint32_t)p + 0xD0) || !own) continue;
+        *use = (uint8_t)(v >= own ? 255 : v);
+        s->use_azoom = s->use_qzoom = *use;              /* (one ZOOM) */
+    }
+    shop_save();
+    if (getenv("G4MODDEBUG")) fprintf(stderr, "f%ld zoom: %d -> %d (of %d)\n", cur_frame, cur, v, best);
+}
+void mods_zoom_label(char *out, int n, int t)            /* OFF, 5% .. 75%, FULL */
+{
+    if (t <= 0) snprintf(out, (size_t)n, "OFF"); else if (t >= SHOP_ZOOM_N) snprintf(out, (size_t)n, "FULL");
+    else snprintf(out, (size_t)n, "%d%%", 5 * t);
+}
 /* COMPACT HD PANEL (user 2026-11-30: launcher option, free for everyone): the panel is drawn half size in a 52-pixel
    column (g4host.cpp zoom_frame) and the 52 pixels it frees show more maze -- the view widens, and with it the active
    area (active_list), which is game logic: online the host's setting (its shop bytes, SB_ULT bit 3). */
@@ -9208,7 +9745,13 @@ static int mods_pcam_on(void)                            /* the option, in a mod
     if (!mods_enabled || !(m == 0 || m == 1 || m == 3) || rd8(0xFFE876)) return 0;
     return mods_online ? (net_upg[0][SB_ULT] >> 5) & 1 : host_split_screen();
 }
-int mods_pcam(void) { return mods_pcam_on() && (int16_t)rd16(0xFF0B60) >= 1; }   /* (count - 1: two or more heroes) */
+int mods_pcam(void)
+{
+    int on = mods_pcam_on() && (int16_t)rd16(0xFF0B60) >= 1;   /* (count - 1: two or more heroes) */
+    if (getenv("G4PCAMLOG")) { static int last = -1; if (on != last) { last = on;   /* (test aid: when the views split / join) */
+        fprintf(stderr, "f%ld player cameras %s (mode %d, E876 %02X, heroes-1 %d)\n", cur_frame, on ? "SPLIT" : "shared", rd16(0xFFE838), rd8(0xFFE876), (int16_t)rd16(0xFF0B60)); } }
+    return on;
+}
 int mods_pcam_hero(int k, int *x, int *y)               /* the k-th hero in play (the list $FF0B50): its position */
 {
     uint32_t pl;
@@ -9256,7 +9799,11 @@ static int zrec_add(uint16_t *rec, int n, int max, uint32_t a)
 }
 int mods_zoom_records(uint16_t *rec, int max)
 {
-    int n = 0, k, cnt = (int16_t)rd16(0xFFAF14) + 1, crowd = g4_mem[0xFFEB5D] != 0, nb = (int16_t)rd16(0xFF0B60) + 1;
+    int n = 0, k, cnt = (int16_t)rd16(0xFFAF14) + 1, crowd = g4_mem[0xFFEB5D] != 0 || !rd8(0xFFE874), nb = (int16_t)rd16(0xFF0B60) + 1;
+    /* (the builder's two layouts: 0x1BA3A -- with $FFE874 clear (no dragon fight) it takes 0x1BCE8, the same lists as the
+       crowded one: $FFAF16 x24, players' shots, $FFA834 x8. The $FFE726 list and $FFA834 slots 8-19 are then NOT updated,
+       and whatever stayed in them kept an old screen place -- drawn here, they panned with the camera, more of them as
+       the floor went on (user 2026-12-16, GIV WIND 4F: "pictures that move with the camera", gone on the next floor)) */
     if (nb > 64) nb = 64;
     if (cnt > 300) cnt = 300;
     if (crowd) for (k = 0; k < 24; k++) { uint32_t o = 0xFFAF16 + 0x22u * (uint32_t)k; if (rd16(o)) n = zrec_add(rec, n, max, o + 6); }
@@ -9396,6 +9943,8 @@ static void magic(M68K *c)                               /* 0x4E3C */
         if (ex >= -hw && ex <= hw && ey >= -hh && ey <= hh) wr32(0xFFAA64 + 4u * (uint32_t)m++, keep[k]);
     }
     wr16(0xFFAF14, (uint16_t)(m - 1));
+    if (getenv("G4MAGICLOG")) fprintf(stderr, "f%ld magic (player cameras): %d active objects, %d on the caster's screen (+-%d,+-%d)\n",
+                                      cur_frame, n, m, hw, hh);   /* (test aid) */
     orig_magic(c);
     for (k = 0; k < n; k++) wr32(0xFFAA64 + 4u * (uint32_t)k, keep[k]);
     wr16(0xFFAF14, (uint16_t)(n - 1));
@@ -9475,8 +10024,11 @@ static void active_list(M68K *c)                         /* 0x1D6D8 */
     if (vh > 512) vh = 512;
     cx = mods_zoom_start(0, (int16_t)rd16(0xFFE740) + 108 - vw / 2, vw) + vw / 2;   /* the view's centre (held inside a */
     cy = mods_zoom_start(1, (int16_t)rd16(0xFFE742) + 112 - vh / 2, vh) + vh / 2;   /* maze that doesn't wrap) */
-    if (vw + 16 >= 512) { l = 0; r = 511; } else { l = (cx - vw / 2 - 16) & 0x1FF; r = (cx + vw / 2) & 0x1FF; }
-    if (vh + 16 >= 512) { t = 0; b = 511; } else { t = (cy - vh / 2 - 16) & 0x1FF; b = (cy + vh / 2) & 0x1FF; }
+    /* (left/top margin 40, not the game's 16: a sprite starts up to 8 px right of / below its object and is up to 32
+       wide, so an object 16..40 px past the left or top edge can still show -- the compact panel's wider view let
+       chests and generators vanish with pixels still in view; user 2026-12-16, GIV WATER 9F) */
+    if (vw + 40 >= 512) { l = 0; r = 511; } else { l = (cx - vw / 2 - 40) & 0x1FF; r = (cx + vw / 2) & 0x1FF; }
+    if (vh + 40 >= 512) { t = 0; b = 511; } else { t = (cy - vh / 2 - 40) & 0x1FF; b = (cy + vh / 2) & 0x1FF; }
     wr16(0xFFE748, (uint16_t)l); wr16(0xFFE74A, (uint16_t)r); wr16(0xFFE74C, (uint16_t)t); wr16(0xFFE74E, (uint16_t)b);
     wr16(0xFFE744, (uint16_t)((r >> 4) & 31)); wr16(0xFFE746, (uint16_t)((b >> 4) & 31));
     cols = (((r - l) & 0x1FF) >> 4) + 2; rows = (((b - t) & 0x1FF) >> 4) + 2;
@@ -9557,14 +10109,39 @@ static void quest_tally(M68K *c)                         /* 0x1C6E */
 static int16_t own_cred[4];
 static void (*orig_coin_start)(M68K *);
 static void (*orig_all_dead)(M68K *);
+static int horde_forced;                                 /* all_dead's forced values are still in place (see below) */
+static uint16_t horde_cred; static uint8_t horde_used[4];
+static void horde_unforce(void)                          /* put back the credits and continue flags all_dead forced: at the end
+                                                           of the game 0x2ACE never returns to us, and a player 1 left with +$68
+                                                           set could not join the next Battle (Start ignored -- user 2026-12-16) */
+{
+    int p;
+    if (!horde_forced) return;
+    horde_forced = 0;
+    wr16(0xFFE772, horde_cred);
+    for (p = 0; p < 4; p++) wr8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68, horde_used[p]);
+    if (getenv("G4HORDELOG")) fprintf(stderr, "f%ld horde: credits and continue flags put back\n", cur_frame);
+}
+static void join_marks_clear(void)                       /* a new game starts (SELECT PLAY, the BATTLE screen): the join handler
+                                                           0x1F2F0 adds a credit only for a hero whose +$68 is clear, and every
+                                                           Arcade join sets it (seq: $FFE838 == 0) -- after Arcade / HORDE MODE the
+                                                           Battle select took no Start (no credits left; user 2026-12-16) */
+{
+    int p;
+    for (p = 0; p < 4; p++) wr8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68, 0);
+}
 static void all_dead(M68K *c)                            /* 0x2ACE: every hero is out -> "PRESS START WITHIN 20 SECONDS TO CONTINUE";
                                                            with no credits ($FFE772) and every player's continue used (+$68) it
                                                            goes straight to the end (0x2B64). HORDE MODE: always that way */
 {
     uint16_t cred; uint8_t used[4]; int p;
     if (!horde_on || rd16(0xFFE838) != 0) { orig_all_dead(c); return; }
-    cred = rd16(0xFFE772); wr16(0xFFE772, 0);
-    for (p = 0; p < 4; p++) { used[p] = rd8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68); wr8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68, 0xFF); }
+    cred = rd16(0xFFE772);
+    for (p = 0; p < 4; p++) used[p] = rd8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68);
+    if (!horde_forced) { horde_cred = cred; memcpy(horde_used, used, sizeof used); horde_forced = 1; }   /* (the first values only:
+                                                           0x2ACE runs again while the forced ones are still in place) */
+    wr16(0xFFE772, 0);
+    for (p = 0; p < 4; p++) wr8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68, 0xFF);
     {   int alive = 0;
         for (p = 0; p < 4; p++) if (!rd8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x61)) alive = 1;
         if (!alive) {
@@ -9577,12 +10154,18 @@ static void all_dead(M68K *c)                            /* 0x2ACE: every hero i
         }
     }
     orig_all_dead(c);
-    wr16(0xFFE772, cred);
-    for (p = 0; p < 4; p++) wr8(0xFF0040 + 0x2C4u * (uint32_t)p + 0x68, used[p]);
+    horde_unforce();                                     /* (when it does return: someone still stands) */
 }
 static void coin_start(M68K *c)                          /* 0x1F2F0 */
 {
     uint32_t pl = c->a[0]; int p; const uint8_t *lv; int first, base, want, inf, indiv; uint16_t shared = 0, opt = 0, coins0;
+    if (mods_enabled && rd16(0xFFE838) == 2 && pl >= 0xFF0040 && pl < 0xFF0040 + 4 * 0x2C4 && !((pl - 0xFF0040) % 0x2C4)
+        && (rd8(pl + 0x24) & 0x80) && rd8(pl + 0x61) && rd16(pl + 0xD0) && hero_frame >= cur_frame - 2 && !rd8(0xFFE81E)
+        && cur_frame - pause_end_frame > 15) {           /* (not the Start that just ended a pause) */
+        wr8(0xFFE81E, 0xFF); return;                     /* BATTLE: a player out of the round pauses with Start (the game takes it
+                                                           as a coin, so with only CPUs left standing nobody could pause --
+                                                           user 2026-12-16: "I was dead") */
+    }
     if (!mods_enabled || rd16(0xFFE838) != 0 || pl < 0xFF0040 || pl >= 0xFF0040 + 4 * 0x2C4 || (pl - 0xFF0040) % 0x2C4) { orig_coin_start(c); return; }
     p = (int)((pl - 0xFF0040) / 0x2C4); lv = shop_levels(p);
     if (horde_on && !horde_over && (rd8(pl + 0x24) & 0x80) && rd8(pl + 0x61) && rd8(pl + 0x68)) return;   /* HORDE MODE: a hero who fell stays out
@@ -10287,6 +10870,30 @@ static void sound_test(M68K *c)                           /* 0x242CC, Gauntlet I
    the CPU's hero exactly as a person's. Its choices use only game state and its own counter-based dice (no host time). */
 static uint32_t cpu_dice = 0x2545F491u;
 static int cpu_rnd(int n) { cpu_dice = cpu_dice * 1103515245u + 12345u; return (int)((cpu_dice >> 16) % (uint32_t)n); }
+static uint32_t port_rec(int port)                       /* the hero record a controller port plays: $FFEAFC[port] (Battle's hero
+                                                           choice moves a port onto another record -- user 2026-12-16: a P1 Elf
+                                                           left the CPU waiting for the Warrior's record to join) */
+{
+    uint32_t r = rd32(0xFFEAFC + 4u * (uint32_t)(port & 3));
+    if (r >= 0xFF0040 && r < 0xFF0040 + 4 * 0x2C4u && (r - 0xFF0040) % 0x2C4u == 0) return r;
+    return 0xFF0040 + 0x2C4u * (uint32_t)(port & 3);
+}
+static int cpu_seats_n(void)                             /* CPUs that fit: the count, at most the seats people leave */
+{
+    int mx = 4 - host_human_seats();
+    return cpu_count < mx ? cpu_count : mx < 1 ? 1 : mx;
+}
+static int cpu_pick[4];                                  /* the select screen: down presses still to make (-1 = not chosen yet) */
+static void cpu_assign(void)                             /* the CPUs take the seats after the people's */
+{
+    int h = host_human_seats(), k;
+    cpu_mask = 0;
+    for (k = h; k < 4 && k < h + cpu_seats_n(); k++) cpu_mask |= 1u << k;
+    for (k = 0; k < 4; k++) cpu_pick[k] = -1;
+    wr16(0xFFE95C, (uint16_t)(h + cpu_seats_n() < 2 ? 2 : h + cpu_seats_n() > 4 ? 4 : h + cpu_seats_n()));   /* "How many players?"
+                                                           (0x239F4) starts at people + CPUs: Battle places only that many */
+}
+unsigned mods_cpu_seats(void) { return cpu_on && mods_enabled && !mods_online ? cpu_mask : 0; }
 static int cpu_count_pads(void)
 {
     int k, n = 0;
@@ -10307,9 +10914,9 @@ static void battle_round(M68K *c)                        /* 0x3166 (from 0x2FBC)
     if ((int16_t)rd16(0xFFE964) != 1) { battle_match(); return; }
     for (p = 0; p < 4; p++) {                            /* the sole survivor wins the round: 100K against a person; against the
                                                            CPU 25K / 50K / 100K by its difficulty (it earns nothing itself) */
-        uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p;
+        uint32_t pl = port_rec(p);                       /* (p = the seat; its hero's record) */
         if (!rd16(pl + 0xD0) || !rd8(pl + 0x11F) || rd16(pl + 0x10C) != 2) continue;
-        if (cpu_on && p == 1) continue;
+        if (cpu_on && (cpu_mask >> p & 1)) continue;
         {   long long pay = cpu_on ? (cpu_level == 0 ? 25000 : cpu_level == 1 ? 50000 : 100000) : 100000;
             shop_award(p, pay, cpu_on ? "battle round vs CPU" : "battle round");
             snprintf(banner, sizeof banner, "PLAYER %d WINS: +%lldK POINTS", p + 1, pay / 1000); banner_until = cur_frame + 240; }
@@ -10324,11 +10931,11 @@ static void battle_match(void)                           /* (from battle_round, 
 {
     int p; int32_t best = -1;
     if ((int16_t)rd16(0xFFE95A) < (int16_t)rd16(0xFFE958)) return;
-    for (p = 0; p < 4; p++) { uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p;
+    for (p = 0; p < 4; p++) { uint32_t pl = port_rec(p);
         if (rd16(pl + 0xD0) && rd8(pl + 0x11F) && (int32_t)rd32(pl + 0xFE) > best) best = (int32_t)rd32(pl + 0xFE); }
-    for (p = 0; p < 4; p++) { uint32_t pl = 0xFF0040 + 0x2C4u * (uint32_t)p;
+    for (p = 0; p < 4; p++) { uint32_t pl = port_rec(p);
         long long pay = cpu_on ? (cpu_level == 0 ? 50000 : cpu_level == 1 ? 100000 : 200000) : 250000;
-        if (!rd16(pl + 0xD0) || !rd8(pl + 0x11F) || (int32_t)rd32(pl + 0xFE) != best || (cpu_on && p == 1)) continue;
+        if (!rd16(pl + 0xD0) || !rd8(pl + 0x11F) || (int32_t)rd32(pl + 0xFE) != best || (cpu_on && (cpu_mask >> p & 1))) continue;
         shop_award(p, pay, "battle match");
         snprintf(banner, sizeof banner, "PLAYER %d WINS MATCH: +%lldK", p + 1, pay / 1000); banner_until = cur_frame + 300; }
 }
@@ -10340,6 +10947,11 @@ static void battle_opts(M68K *c)                         /* 0x23F52 (the shared 
         int ch = (int16_t)rd16(0xFFE966);                /* (the menu's choice, kept by 0x2392A) */
         if (ch == 3 && horde_armed) longjmp(horde_jb, 1);   /* HORDE MODE: out of the BATTLE screen (battle_screen) */
         if (ch == 4 && cpu_on) { cpu_level = (cpu_level + 1) % 3; return; }   /* (the CPU line: next difficulty, the menu comes back) */
+        if (ch == 5 && cpu_on) {                         /* (the CPUs line: one more, back to 1 past the empty seats) */
+            int mx = 4 - host_human_seats();
+            cpu_count = cpu_seats_n() >= mx ? 1 : cpu_seats_n() + 1;
+            cpu_assign(); return;
+        }
     }
     orig_battle_opts(c);
 }
@@ -10347,16 +10959,20 @@ static void battle_opts(M68K *c)                         /* 0x23F52 (the shared 
 static void battle_screen(M68K *c)                       /* 0x238CA: BATTLE (Normal / Equal / Password) */
 {
     int k;
-    cpu_on = 0;
-    if (mods_enabled && !mods_online && !getenv("G4NOCPU") && cpu_count_pads() < 2) {
-        cpu_on = 1;                                      /* (g4host plugs in port 2; the game needs a few frames to find it) */
+    cpu_on = 0; cpu_mask = 0;
+    horde_unforce();
+    if (mods_enabled) join_marks_clear();
+    if (mods_enabled && !mods_online && !getenv("G4NOCPU") && host_human_seats() < 4) {
+        cpu_on = 1;                                      /* (g4host plugs the CPU pads in; the game needs a few frames to find them) */
         if (getenv("G4CPULEVEL")) cpu_level = atoi(getenv("G4CPULEVEL")) % 3;   /* (test aid: 0 EASY, 1 MEDIUM, 2 HARD) */
+        if (getenv("G4CPUS")) cpu_count = atoi(getenv("G4CPUS")) < 1 ? 1 : atoi(getenv("G4CPUS")) > 3 ? 3 : atoi(getenv("G4CPUS"));   /* (test aid: 1-3) */
+        cpu_assign();
         for (k = 0; k < 20 && cpu_count_pads() < 2; k++) { M68K s2 = *c; JSR(c, 0x0FD020, 0x020496); s2.a[7] = c->a[7]; s2.a[6] = c->a[6]; *c = s2; }
-        if (getenv("G4CPULOG")) fprintf(stderr, "f%ld battle: CPU player 2 (%d pads after %d frames)\n", cur_frame, cpu_count_pads(), k);
+        if (getenv("G4CPULOG")) fprintf(stderr, "f%ld battle: CPU seats %X (%d people; %d pads after %d frames)\n", cur_frame, cpu_mask, host_human_seats(), cpu_count_pads(), k);
     }
     {   M68K in = *c; uint16_t box = rd16(0x039796 + 20); jmp_buf keep; int was = horde_armed;
         memcpy(keep, horde_jb, sizeof keep);
-        if (mods_enabled) wr16(0x039796 + 20, (uint16_t)(0x0B + (cpu_on ? 5 : 4) + 1));   /* (the box: a line taller
+        if (mods_enabled) wr16(0x039796 + 20, (uint16_t)(0x0B + (cpu_on ? 6 : 4) + 1));   /* (the box: a line taller
                                                            with the CPU line -- ROM image, put back below) */
         if (setjmp(horde_jb)) {                          /* HORDE MODE chosen: an Arcade game (co-op, monsters) in a Battle arena */
             uint32_t a6 = c->a[6]; uint16_t d1;
@@ -10383,7 +10999,7 @@ static void battle_screen(M68K *c)                       /* 0x238CA: BATTLE (Nor
         horde_armed = was; memcpy(horde_jb, keep, sizeof keep);
         wr16(0x039796 + 20, box);
     }
-    if (!c->z) cpu_on = 0;                               /* (Z clear: backed out, no game -- set: the game follows) */
+    if (!c->z) cpu_on = 0, cpu_mask = 0;                 /* (Z clear: backed out, no game -- set: the game follows) */
 }
 int mods_cpu_active(void) { return cpu_on && mods_enabled && !mods_online; }
 
@@ -10421,7 +11037,10 @@ static int cpu_line(int fx, int fy, int tx, int ty, int *dir)   /* in one of the
     }
     return 1;
 }
-static int cpu_face = 4;                                 /* the way the CPU's hero faces (its last move; down at the start) */
+static int cpu_seat = 1;                                 /* the CPU thinking now */
+static int cpu_face_s[4] = {4, 4, 4, 4};                 /* the way each CPU's hero faces (its last move; down at the start) */
+#define cpu_face cpu_face_s[cpu_seat]
+static struct { int burst, rest, dodge, dodge_dir, magic_wait; uint8_t keep; } cpu_st[4];
 static uint8_t cpu_aim(int dir, int fire_bit);
 static uint8_t cpu_moved(uint8_t b);
 static uint8_t cpu_dir_bits(int k) { return (uint8_t)((cpu_dy[k] < 0 ? 1 : 0) | (cpu_dy[k] > 0 ? 2 : 0) | (cpu_dx[k] < 0 ? 4 : 0) | (cpu_dx[k] > 0 ? 8 : 0)); }
@@ -10430,10 +11049,11 @@ static uint8_t cpu_dir_bits(int k) { return (uint8_t)((cpu_dy[k] < 0 ? 1 : 0) | 
    and close. Button bits as g4host's held[]: 1 up 2 down 4 left 8 right 16 A 32 B 64 C 128 Start. */
 static uint8_t cpu_think(void)
 {
-    uint32_t me = 0xFF0040 + 0x2C4u, op = 0, o;
+    uint32_t me = port_rec(cpu_seat), op = 0, o;
     int k, mx, my, ox = 0, oy = 0, best = 1 << 30, dir, fire_bit = getenv("G4CPUFIRE") && getenv("G4CPUFIRE")[0] == 'a' ? 16 : 32;   /* (B fires) */
-    static int burst, rest, dodge, dodge_dir, magic_wait;
-    static uint8_t keep;
+    int &burst = cpu_st[cpu_seat].burst, &rest = cpu_st[cpu_seat].rest, &dodge = cpu_st[cpu_seat].dodge,
+        &dodge_dir = cpu_st[cpu_seat].dodge_dir, &magic_wait = cpu_st[cpu_seat].magic_wait;
+    uint8_t &keep = cpu_st[cpu_seat].keep;
     if (!rd16(me + 0xD0) || !rd16(me + 0xB8)) return 0;
     mx = (int16_t)rd16(me + 2); my = (int16_t)rd16(me + 4);
     for (k = 0; k < 4; k++) {                            /* the nearest living opponent */
@@ -10545,14 +11165,33 @@ static uint8_t cpu_moved(uint8_t b)                      /* (a move: the hero no
     if (dx || dy) for (k = 0; k < 8; k++) if (cpu_dx[k] == dx && cpu_dy[k] == dy) cpu_face = k;
     return b;
 }
-uint8_t mods_cpu_buttons(void)
+uint8_t mods_cpu_buttons(int seat)
 {
-    uint32_t me = 0xFF0040 + 0x2C4u;
+    uint32_t me = port_rec(seat), p1 = port_rec(0);
     uint8_t b = 0;
-    if (!mods_cpu_active() || rd16(0xFFE838) != 2) return 0;
+    if (!mods_cpu_active() || rd16(0xFFE838) != 2 || !(cpu_mask >> seat & 1)) return 0;
+    cpu_seat = seat & 3;
+    if (seat == __builtin_ctz(cpu_mask) && hero_frame < cur_frame - 10) {   /* the select screen: once player 1 and every CPU are in,
+                                                           a seat nobody takes for 5 s stops holding the battle up -- "How many
+                                                           players?" ($FFE95C) drops to those in (user 2026-12-16: stuck waiting
+                                                           for a player 2 who wasn't there) */
+        static int wait; int k, in = 0, cpus_in = 1;
+        for (k = 0; k < 4; k++) if (rd16(port_rec(k) + 0xD0)) in++; else if (cpu_mask >> k & 1) cpus_in = 0;
+        if (rd16(p1 + 0xD0) && cpus_in && in >= 2 && in < (int16_t)rd16(0xFFE95C)) {
+            if (++wait > 300) { wr16(0xFFE95C, (uint16_t)in); wait = 0; if (getenv("G4CPULOG")) fprintf(stderr, "f%ld battle: %d players in, not waiting\n", cur_frame, in); }
+        } else wait = 0;
+    }
     if (hero_frame < cur_frame - 30) cpu_face = 4;       /* (between rounds: a new round starts facing down) */
-    if (!rd16(me + 0xD0)) {                              /* not in yet: Start, once player 1 is (the hero select) */
-        if (rd16(0xFF0040 + 0xD0) && hero_frame < cur_frame - 10 && (cur_frame % 24) < 3) b = 128;
+    if (!rd16(me + 0xD0)) {                              /* not in yet, once player 1 is (the hero select): a random hero (down
+                                                           0-3 times, user 2026-12-16), then Start */
+        int ph = (int)((cur_frame + 12 - 4 * seat) % 12);  /* (each CPU on its own frames: Start pressed by two at once left
+                                                           one of them out of the arena) */
+        if (rd16(p1 + 0xD0) && hero_frame < cur_frame - 10 && ph < 2) {   /* (all CPUs in the same stretch: the game starts
+                                                           the battle a short while after player 1 is in) */
+            if (cpu_pick[seat] < 0) cpu_pick[seat] = (cpu_rnd(4) + rd16(0xFFE7E4)) & 3;
+            if (cpu_pick[seat] > 0) { if (ph == 1) cpu_pick[seat]--; b = 2; }   /* (down) */
+            else b = 128;
+        }
     } else if (hero_frame >= cur_frame - 2 && !rd16(0xFFE7EA) && !in_pause_loop) b = cpu_think();
     if (getenv("G4CPUMAP") && cur_frame == atol(getenv("G4CPUMAP"))) {   /* test aid: the arena's codes */
         int x, y; for (y = 0; y < 32; y++) { for (x = 0; x < 32; x++) fprintf(stderr, "%02X", rd8(0xFFE246 + (uint32_t)(y * 32 + x))); fprintf(stderr, "\n"); }
@@ -10564,9 +11203,9 @@ uint8_t mods_cpu_buttons(void)
         last_hp = hp;
     }
     if (getenv("G4CPULOG") && cur_frame % 20 == 0) {
-        fprintf(stderr, "f%ld cpu: buttons %02X (play %ld hint %d D0 %d/%d) me %d,%d hp %d shot %d | p1 %d,%d hp %d shot %d\n", cur_frame, b, cur_frame - hero_frame, rd16(0xFFE7EA), rd16(me + 0xD0), rd16(0xFF0040 + 0xD0),
+        fprintf(stderr, "f%ld cpu%d: buttons %02X (play %ld hint %d D0 %d/%d) me %d,%d hp %d shot %d | p1 %d,%d hp %d shot %d\n", cur_frame, seat + 1, b, cur_frame - hero_frame, rd16(0xFFE7EA), rd16(me + 0xD0), rd16(p1 + 0xD0),
             (int16_t)rd16(me + 2), (int16_t)rd16(me + 4), rd16(me + 0xB8), g4_mem[me + 0x69],
-            (int16_t)rd16(0xFF0042), (int16_t)rd16(0xFF0044), rd16(0xFF0040 + 0xB8), g4_mem[0xFF0040 + 0x69]);
+            (int16_t)rd16(p1 + 2), (int16_t)rd16(p1 + 4), rd16(p1 + 0xB8), g4_mem[p1 + 0x69]);
     }
     return b;
 }

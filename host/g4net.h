@@ -8,7 +8,7 @@ extern "C" {                       /* (C names: the Python tests and C libraries
 extern int net_active, net_player, net_players, net_delay, net_teamplayer, net_seat[4];
 extern void (*net_idle)(void);
 extern int net_delay_fixed;                    /* --delay given */
-#define NET_UPG 36                             /* shop upgrade bytes per player (g4mods.cpp "SHOP") */
+#define NET_UPG 39                             /* shop upgrade bytes per player (g4mods.cpp "SHOP") */
 extern uint8_t net_upg_mine[NET_UPG], net_upg[4][NET_UPG];
 void net_host(int port, int players, uint32_t rom_hash);    /* blocks until everyone has joined */
 void net_join(const char *host, int port, uint32_t rom_hash, int seat);   /* seat 1-3 asked for (0 any) */

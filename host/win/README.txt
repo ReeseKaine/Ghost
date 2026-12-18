@@ -21,30 +21,139 @@ Put your ROM in this folder and name it:
 
 The launcher (double-click ghost.exe) uses gauntlet4.bin when it is here.
 
+WHAT'S NEW IN 0.2.4:
+  NEW MODES AND FEATURES:
+  - BATTLE against the computer: 1-3 CPU players fill the empty seats (one person: up to
+    3 CPUs; two people: up to 2). They fight everyone, each other too, and each picks a
+    random hero. The BATTLE menu's "CPUs:" line sets how many (remembered).
+  - Hero choice in BATTLE too: any hero for any player, the same as in Arcade.
+  - SHOP goals for Arcade upgrades: CREDITS appear after reaching level 50, OWN CREDITS
+    after level 50 with 2+ players, NO HEALTH DRAIN after level 75, ZOOM OUT after 10
+    hours of play. INFINITE CREDITS now costs 1B. Items already bought stay.
+  - ZOOM is now one setting for Arcade and Quest: buy it once, use it in both.
+  - Cheap SHOP starter items. Arcade: SLOWER DRAIN, START POTION, START KEY, HEARTY FOOD.
+    GAUNTLET III: CAMP RATIONS, STARTER POUCH.
+  - HERO COLOURS in the SHOP: wear your own colour (your hero and your part of the panel).
+  - 16-BIT GAUNTLET II WALLS: the Gauntlet II walls (Gauntlet II mazes and GAUNTLET III)
+    now look raised, Mega Drive style: lit along their top and left edges, shaded along
+    the bottom and right, in their own colours. The pause menu's WALLS line switches
+    between 16-BIT and ARCADE (remembered). Graphics packs get the same shading.
+  - MAZE EDITOR: while editing, secret walls show a little blue and trap walls a little
+    green (a shade per trap group: 1 yellow-green, 2 green, 3 teal), so they stand out.
+    Trap floor tiles get their group's shade too, so you can see which walls they open.
+    New in the editor's Start menu: NAME (type a name, or pick letters with the d-pad),
+    RULES (Gauntlet II's maze rules: shots stun or hurt players, wrap-around, players off
+    screen, invisible walls or trap walls, trap walls that come and go, and exits that
+    are fake or move around) and DELETE MAZE (asks first).
+    Gauntlet IV pieces: the six power potions (extra magic, shot power, shot speed,
+    fight power, armor, speed) and weaker monsters (ghosts, grunts, demons, lobbers and
+    sorcerers at levels 1, 2 and 3; Gauntlet II's own are level 3).
+  - Change the zoom mid-game: once you've bought a zoom level in the shop, a ZOOM line in
+    the pause menu (and on CAMP's Options page in Quest) steps it from OFF up to the
+    highest level you own. The view changes right away, behind the menu. Not online.
+  - EXIT GAME on the SELECT PLAY screen closes the game (it asks first; NO is lit).
+  - Session log: each game started from the launcher writes ghost_log.txt next to
+    ghost.exe (your settings, what you played, and how it ended -- even a crash). The
+    one before is kept as ghost_log_prev.txt. Send it along with a bug report.
+  - Smoother Gauntlet II walls in graphics packs: the wall blocks without their own HD
+    pictures are enlarged with smooth diagonals and corners instead of stair-steps.
+  - Smoother Upscaled pack: Gauntlet IV's own pictures (heroes, monsters, floors, walls)
+    are enlarged the same smooth way. An Upscaled pack made by an older version is made
+    again by itself the first time you start a game with it (under a second).
+  GAMEPLAY:
+  - Your own MP3s and the recorded music fade out like the Genesis music: slowly over
+    about 2.6 seconds. They also play quieter while the Quest CAMP menu or the Sacred
+    Orb question is open, and return to full volume after.
+  FIXES:
+  - A Gauntlet IV Quest transporter with no other one within 16 steps now does nothing,
+    as on the Mega Drive, instead of sending you across the map.
+  - Your own MP3 music (and the recorded music) now fades out when the game stops it, for
+    example on reaching a tower's top floor, instead of cutting off. When one tune
+    replaces another, the old one fades out underneath.
+  - With the compact panel or a zoom, monsters, chests and generators at the left and top
+    edges no longer vanish while part of them is still in view; they slide off smoothly.
+  - With the compact panel or a zoom, leftover pictures of monsters, chests and items no
+    longer pile up at the screen edges and pan with the camera later in a floor.
+  - BATTLE: Start now pauses even after you are knocked out of the round (before, nobody
+    could pause while only CPUs were left standing).
+  - BATTLE: after an Arcade or Horde Mode game, Start on the select-player screen did
+    nothing, and there was no way back.
+  ONLINE:
+  - 0.2.4 only plays with 0.2.4 (everyone needs the new ghost.exe). Shop starter items
+    and hero colours work online too.
+
 WHAT'S NEW IN 0.2.3:
-  - BATTLE against the computer: with one controller a CPU player joins as player 2
-    (Easy / Medium / Hard on the BATTLE menu's 4th line). Battle rounds and winning the
-    whole match earn shop points, online too.
-  - HORDE MODE (BATTLE menu): 1-4 players team up against endless monster waves in the
-    Battle arenas, offline or online. Each cleared wave earns shop points, shop upgrades
-    are switched off, and your best wave is remembered.
-  - MAZE EDITOR: SELECT GAME -> MY MAZES. Build your own mazes from Gauntlet II's walls,
-    floors and objects (mouse or pad), test-play them, then play them in a row.
-  - Quest: the menu is LOAD GAME / NEW GAME / OPTIONS; Gauntlet IV's towers remember your
-    progress in saves (no tower password screen). MODE SELECT describes each mode.
-  - Shop: start with your hero's best weapon, armour or shield; tower immunities (shown
-    once a hero has finished that tower); DOUBLE power-ups in Quest; XP up to +100%; a
-    description for every item; new prices. ULT. CHALLENGE appears once you have earned
-    it. Secret rooms play as in the arcade and pay 250M shop points.
-  - Graphics packs can be one zip file (Tools -> Zip a graphics pack).
-  - Your own MP3s for the title and other one-off tunes play once instead of looping.
-  - Fixes: NO NO-SHOT / NO NO-MAGIC now really let you shoot and use potions there; shots
-    no longer fly for ever in wrapping mazes; diagonal shots pass through corner gaps;
-    transporters (a hero could freeze on one in Gauntlet mazes; Gauntlet IV Quest 191's
-    top-right one); a key is placed when a maze's start is locked in with none; the
-    attract demo after a Deeper Dungeons game; edge walls at normal zoom; the Quest panel
-    name; the Gramme Sword's slow shots; heroes walk freely in the whole-map view.
-  - Online: 0.2.3 only plays with 0.2.3 (everyone needs the new ghost.exe).
+  NEW MODES AND FEATURES:
+  - BATTLE against the computer: with one controller, a CPU player joins as player 2. It
+    finds its way out of its start box, uses transporters, dodges shots, picks up food and
+    uses magic. The BATTLE menu's 4th line sets it to Easy, Medium or Hard (remembered).
+  - HORDE MODE (BATTLE menu): 1-4 players team up against endless monster waves in the 13
+    Battle arenas, offline or online. Waves get bigger and faster; monsters only appear
+    where the heroes can reach them. The side panel shows the wave number, and your best
+    wave is remembered.
+  - MAZE EDITOR (SELECT GAME -> MY MAZES): build mazes from Gauntlet II's walls, floors,
+    items, monsters, generators and the dragon. Pick pieces from a picture grid in the
+    side panel with the d-pad or the mouse; walls and floors have names and colours (e.g.
+    "WALLS: PALE BLUE"). TEST PLAY, save, and PLAY MY MAZES in order. Mazes are kept in
+    mymazes.txt.
+  - Zipped graphics packs: a pack can be one zip file (launcher Tools -> Zip a graphics
+    pack). The HD pack shrinks from about 170 MB to about 24 MB.
+  SHOP:
+  - Battle points: each round won earns 100K against a person, or 25K / 50K / 100K against
+    an Easy / Medium / Hard CPU. Winning the whole match adds 250K against a person, or
+    50K / 100K / 200K against the CPU. Online too: each player's points go to their own
+    computer.
+  - Horde points: each cleared wave pays 10K x the wave number. Shop upgrades are switched
+    off in Horde Mode.
+  - Secret rooms show up in 1 of every 64 mazes and pay 250M shop points. They play as in
+    the arcade: never mirrored, 99 seconds, with the timer in each player's panel.
+  - Start with your hero's best gear: the legendary weapon, top armour and top shield
+    (MJOLLNIR, GRAMME SWORD, LIGHT OF EXCALIBUR ...). Each appears once that hero has held
+    it. It works in GAUNTLET III and IV, and in the Ultimate Challenge too.
+  - Tower immunities: new NO SLOW (Earth) and NO SLIP (Water). Tower items stay hidden
+    until a hero has finished that tower; HEAL RING now needs the Fire Tower.
+  - DOUBLE power-ups in Quest (50M): start with a double dose.
+  - XP upgrades go up to +100%: +3% per step, priced from 100K to 100M.
+  - New prices: START power-up 10M, PERM power-up 20M, UNLOCKED CHESTS 10M, ULT. CHALLENGE
+    500M, HEAL RING / NO NO-SHOT / NO NO-MAGIC 30M each, other immunities 15M each, top
+    gear 50M each.
+  - Every shop item has a description shown under the list.
+  - ULT. CHALLENGE stays hidden until you finish that Quest with all four heroes.
+  QUEST:
+  - New Quest menu: LOAD GAME / NEW GAME / OPTIONS. LOAD GAME opens your saves at once;
+    the Enter Password line is gone.
+  - Leaving a Quest: entering the Magical Room ends the game back at the Quest menu. CAMP
+    -> Exit goes to MODE SELECT.
+  - Gauntlet IV's towers remember your progress in saves, so there's no more tower
+    password screen.
+  - The panel shows your saved name (e.g. TIFFANY) instead of a stray letter.
+  - MODE SELECT shows a short description of each mode.
+  GAMEPLAY:
+  - Diagonal shots: Valkyrie, Wizard and Elf shots slip through gaps where two walls only
+    touch at the corners, as in the arcade. The Warrior's don't.
+  - Shot range: shots end after 64 squares, so they no longer fly for ever in wrapping
+    mazes and stop you firing.
+  - Arcade/Record transporters take you to the nearest other transporter, coming out on
+    the side you're walking toward.
+  - A key is placed near the start when a maze's start area is locked in with no key.
+  - Treasure rooms shuffle between their tunes.
+  - Your own MP3s for the title, the treasure rooms and the other one-off tunes play once
+    instead of looping.
+  FIXES:
+  - NO NO-SHOT / NO NO-MAGIC now really let you shoot and use potions on those tiles.
+  - The Gramme Sword's slow shots: stats from the shop's DOUBLE dose plus top gear went
+    past the game's limit and stopped shots moving.
+  - Transporters: a hero could freeze on one in Gauntlet and Gauntlet 4 mazes; the
+    top-right transporter on Gauntlet IV Quest floor 191 didn't work, zoomed or not.
+  - In Gauntlet II maze 116, a hero with more than 32,767 health was treated as dead.
+  - Deeper Dungeons level 1 was sometimes a random maze, and the attract demo showed
+    Deeper Dungeons after a Deeper Dungeons game.
+  - The bottom and right edge walls now show at normal zoom.
+  - In the whole-map view, heroes are no longer held together.
+  - In graphics packs, a hero standing behind another sprite keeps the player's colour.
+  ONLINE:
+  - 0.2.3 only plays with 0.2.3 (everyone needs the new ghost.exe). Online now includes
+    Horde Mode and Battle points; the Battle CPU and the Maze Editor are offline only.
 
 WHAT'S NEW IN 0.2.2:
   - GAUNTLET III, start to finish: the Vault's Gold Dragon, the Orb chamber, Morack's
@@ -115,7 +224,8 @@ On one computer the screen splits: two heroes side by side, or one above the oth
 play area is narrower than tall (classic panel, no zoom); three or four heroes in quarters.
 Online, each computer shows only its own player's hero, full size. Magic (a potion) only
 reaches the monsters in the view of the hero who used it. With one hero left, the shared view returns.
-Arcade, Quest and Record; not on boss floors. Online, the host's choice applies to everyone.
+Arcade and Quest (Record mode is for one player); not on boss floors. Online, the host's
+choice applies to everyone.
 Online version 12: everyone needs this ghost.exe.
 
 GRAPHICS PACKS (new): replacement pictures for the game's graphics, at any resolution.
@@ -167,8 +277,8 @@ to ghost.exe, for example packs\MyPack\, with
   done. Those saved pictures come from your own ROM: share your own drawings, not them.
   UPSCALED PACK (new): "Build the data files" now also makes packs\upscaled from your
   Gauntlet 4 ROM alone: every picture in the game (heroes, monsters, walls, floors, the font,
-  the panel...) enlarged four times with Scale2x, a pixel-art enlarger that rounds off
-  staircase edges without blurring. It keeps the game's own colours (levels, players, fades).
+  the panel...) enlarged four times with xBR, a pixel-art enlarger that turns staircase
+  edges into smooth slopes without blurring. It keeps the game's own colours (levels, players, fades).
   Choose it in the launcher: Video -> Graphics pack -> upscaled. It is one file,
   pictures.bin, made from your ROM: never share or upload it.
   "Palette" packs (a line "colours = palette" in pack.txt): the pictures hold the game's own
@@ -218,7 +328,8 @@ check a custom pack's pictures -- every frame, every facing, every colour -- wit
 playing a level.
 
 ONLINE FROM INSIDE THE GAME (new): after the title, SELECT PLAY offers LOCAL GAME (the usual
-MODE SELECT) or ONLINE: HOST GAME or JOIN GAME.
+MODE SELECT), ONLINE: HOST GAME or JOIN GAME, and EXIT GAME (asks EXIT GAME? -- NO is lit;
+YES closes the program).
   HOST GAME: you are 1P (red). The screen lists who has joined and in which colour; press
     Start when everyone is in (B cancels). Others join you on port 47100: on a home network
     they type the address shown on the HOST GAME screen (ADDRESS:, e.g. 192.168.1.20); over
@@ -348,6 +459,12 @@ Tools -> Log frame times to on, then Play. The game writes frame_log.txt next to
 line every 2 seconds with the frame rate (full speed is 59.9) and where the time went.
 It is for this one game only; the switch turns itself off again.
 
+SESSION LOG: every game started from the launcher writes ghost_log.txt next to ghost.exe:
+the version, date and time, the options, the files it loaded, the levels played, online
+messages and any error. It ends with "session ended", or "CRASHED" if the game failed.
+The game before that is kept as ghost_log_prev.txt, so starting again does not lose a
+crash. When you report a problem, send that file along (it may show your folder names).
+
 In the game: on the level screen press Start to join, then C to begin (the screen shows
 "PUSH START" / "PUSH C-BTN"). To play another hero, move the d-pad up/down BEFORE pressing
 Start (Quest: on the "Select player." screen); the hero's name above your panel changes.
@@ -372,14 +489,14 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 last game ended on.) Change it in each mode's Options screen before
                 starting.
 
-  Hero choice   Arcade, Record and Quest mode (GAUNTLET III and GAUNTLET IV): every
-                player can be any hero, and two players can be the same hero. On
+  Hero choice   Arcade, Record, Battle and Quest mode (GAUNTLET III and GAUNTLET IV):
+                every player can be any hero, and two players can be the same hero. On
                 "SELECT PLAYER BY LEVER UP/DOWN" / "Select player." (and before
                 joining a game in progress) press up/down to change your hero; the name
                 on your panel changes with it. Each player keeps their colour: player 1
                 red, 2 blue, 3 yellow, 4 green -- a red Elf, a blue Wizard, and so on.
                 Passwords remember the hero: any player can type any hero's password
-                and becomes that hero. Battle mode keeps the original choice.
+                and becomes that hero. Battle and Horde Mode too (since 0.2.4).
 
   Saves         Quest and Record keep your progress on this computer (saves.cfg next to
                 ghost.exe): each time the game makes a password for a player at this
@@ -439,6 +556,15 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 select) It uses the game's own unpause and quit. Not in Quest mode, whose
                 pause is the CAMP screen (see "Leaving a Quest"). Online, any player can
                 steer the menu.
+                ZOOM (once a zoom level is bought in the shop; not online): Left/Right
+                steps it from OFF up to the highest level owned (FULL = the whole
+                map). The view changes at once and is kept for next time.
+                In Quest mode the same ZOOM line is on CAMP's Options page (A up, B
+                down).
+                WALLS (only where Gauntlet II walls are drawn): 16-BIT gives them raised,
+                shaded edges; ARCADE shows them flat, as in the arcade. It changes only
+                the picture (online players can each choose) and is kept for next time
+                (launcher.cfg, walls=).
 
   Arcade colours
                 Floors and walls in the colours of the 1985 arcade game, in full colour
@@ -589,13 +715,28 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     and the thief and poison can't take it. Quest:
                                     "DOUBLE" (50M, after START): the hero starts with a
                                     double dose of it.
-                  ARCADE UPGRADES   CREDITS 10 to 20, then INFINITE CREDITS (you never
-                                    use up credits); OWN CREDITS (your credits aren't
-                                    shared, at least 9); COIN MULTIPLIER x2 to x8 (each
-                                    coin gives that many times the health: 2000 becomes
-                                    4000 ... 16000); NO HEALTH DRAIN (health stops
-                                    counting down; damage still hurts). START nnnnHP
-                                    bought before is gone: its price came back as score.
+                  ARCADE UPGRADES   CREDITS 10 to 20, then INFINITE CREDITS (1B; you
+                                    never use up credits); OWN CREDITS (your credits
+                                    aren't shared, at least 9); COIN MULTIPLIER x2 to x8
+                                    (each coin gives that many times the health: 2000
+                                    becomes 4000 ... 16000); NO HEALTH DRAIN (health
+                                    stops counting down; damage still hurts). START
+                                    nnnnHP bought before is gone: its price came back as
+                                    score.
+                                    Starter items: SLOWER DRAIN 25% (250K) and 50% (1M):
+                                    health counts down slower (hidden once you own NO
+                                    HEALTH DRAIN); START POTION x1 to x3 (100K, 250K,
+                                    500K) and START KEY x1 to x2 (100K, 250K): each Arcade
+                                    game starts with them; HEARTY FOOD +10% (150K) and
+                                    +20% (400K): food gives more health.
+                                    Goals: some appear only once that player has earned
+                                    them (anything already bought stays): CREDITS after
+                                    reaching level 50 in Arcade; OWN CREDITS after level
+                                    50 in a game of 2 or more players; NO HEALTH DRAIN
+                                    after level 75; ZOOM OUT (Arcade and Quest) after 10
+                                    hours of play in any mode (the Statistics' play time; it stays
+                                    unlocked if you clear the Statistics). MY MAZES
+                                    levels don't count.
                   Quest heroes      XP +3% up to +100% experience for that hero.
                   GAUNTLET IV       for each hero, in GAUNTLET IV's Quest: HEAL RING
                                     (always worn: no damage from the Fire tower's tiles
@@ -613,14 +754,31 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                                     (GAUNTLET III and IV, also in the Ultimate Challenge).
                   GAUNTLET III      UNLOCKED CHESTS (10M): in GAUNTLET III's Quest, locked
                                     chests open without a key, and no key is used.
+                                    CAMP RATIONS (200K): each new Quest starts with a
+                                    ration, eaten by itself (+100 health) the first time
+                                    your health drops below 300. STARTER POUCH (150K):
+                                    each new Quest starts with 1 key and 1 magic potion.
+                                    (Not after a password or a loaded save. GAUNTLET IV
+                                    has keys and potions enough.)
+                  HERO COLOURS      (on both the ARCADE MODE and QUEST MODE lists; the same
+                                    colours): BLACK, WHITE, PURPLE, ORANGE, PINK, TEAL,
+                                    NAVY, 50K each. Your hero, its shots and your part of
+                                    the panel (name, SCORE/GOLD, HEALTH and the numbers)
+                                    are drawn in it, in every mode; online,
+                                    everyone sees it. A new colour is worn at once; pick
+                                    another (or DEFAULT) on the ON/OFF page. Dark ones
+                                    (BLACK, NAVY) put that text on a white plate (with a
+                                    graphics pack: a white outline).
                   ULTIMATE CHALLENGE  GAUNTLET III and IV: offered after finishing that
                                     Quest with all four heroes. Once bought, switch it
                                     on in the Quest's Options ("Locked" until then).
                                     While on: no shop upgrades, health locked to 750
                                     (GAUNTLET III) or 2000 (GAUNTLET IV), no equipment
                                     (except bought top gear) and no experience.
-                  ZOOM OUT          Arcade and Quest upgrades: 5% to 75% (6.25M, +250K a
-                                    step), then SEE ENTIRE MAP (25M). The play area shows
+                  ZOOM OUT          One zoom for Arcade and Quest (sold on both upgrade
+                                    pages; a step bought on either counts for both):
+                                    5% to 75% (6.25M, +250K a step), then SEE ENTIRE MAP
+                                    (25M). The play area shows
                                     more of the maze, and everything in that bigger view
                                     is alive: monsters move, shots fly to its edge and
                                     magic reaches all of it. Generators spawn as often
@@ -664,12 +822,15 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                 brings the level tune back. Needs gauntlet2_levels.bin and gauntlet3_levels.bin
                 next to ghost.exe.
 
-  CPU opponent  BATTLE with only one controller: a computer player joins as player 2
-                (it presses Start on the select-player screen after you). It shoots its
-                way out of its start box, finds a way to you (through teleporters too),
-                lines up its shots, sidesteps shots coming at it, and drinks a potion
-                when it is low and you are close. With two controllers, no CPU joins.
-                Offline only for now.
+  CPU opponent  BATTLE offline: 1-3 computer players take the seats after the people's
+                (they press Start on the select-player screen after player 1, each with
+                a random hero). They shoot their way out of their start boxes, find a
+                way to the nearest opponent -- you or another CPU -- (through
+                teleporters too), line up their shots, sidestep shots coming at them,
+                and drink a potion when low and close. How many: the BATTLE menu's
+                "CPUs: 1" line -- choose it to switch 1 / 2 / 3 (no more than the empty
+                seats; remembered). A second person should press a button on their
+                controller before choosing BATTLE, so the CPUs leave that seat free.
                 Difficulty: the 4th line of the BATTLE menu, "CPU: Medium" -- choose it
                 to switch Easy / Medium / Hard (remembered next time).
                   Easy    slower to react, rarely dodges, short bursts, needs a near-
@@ -721,10 +882,33 @@ Story text (Quest mode): hold A or B (or Start) to hurry it, C turns the page.
                             EDITOR returns), SAVE, PREV / NEXT / NEW MAZE, the wall
                             and floor look and colour by name (left / right: e.g.
                             BIG BRICK, BUSHES; FLAGSTONES, WOOD GRAIN), SAVE + EXIT
+                            NAME: type the maze's name and press Enter (Esc
+                            cancels), or with the D-pad: up/down changes the last
+                            letter, right adds one, left removes one, A done
+                            RULES: up/down choose, A (or left/right) switches it;
+                            an x marks the ones that are on. STUN SHOTS / HURT
+                            SHOTS (players' shots stun or hurt each other; one or
+                            the other), WRAP SIDES / WRAP UP/DN (walk off one edge,
+                            come in at the other), OFF SCREEN (players can split
+                            up), HIDE WALLS / HIDE TRAPS (all walls, or the trap
+                            walls, are invisible -- shown while you edit), CYCLE
+                            WALLS (trap walls come and go), EXITS: NORMAL, ONE
+                            REAL (one works, the others vanish), FAKES (the others
+                            stay but do nothing), MOVING (the exit jumps between
+                            the exit places), MOVING+FAKES. The exit rules need
+                            two or more exits.
+                            DELETE MAZE: removes the maze you are on (NO / YES)
+                While you edit, secret walls are tinted a little blue and trap walls
+                a little green, a shade per group (TRAP WALL 1 yellow-green, 2 green,
+                3 teal), in the panel too, so you can tell them from ordinary walls;
+                each TRAP floor tile gets the same shade as the walls it opens;
+                in TEST PLAY and in the game they look normal.
                 TEST PLAY also shows the whole maze. A dragon you place is always
                 there (in the Gauntlet II mazes dragons come from level 12 on).
                 Mazes are kept in mymazes.txt next to ghost.exe (up to 100). They
-                use Gauntlet II pieces; Gauntlet 4 pieces will come later.
+                use Gauntlet II pieces, plus Gauntlet 4's power potions and its
+                weaker monsters (level 1 and 2; the plain Gauntlet II ones are
+                level 3).
 
   Sound effects In the Gauntlet II mazes the arcade's own sound effects play for the things
                 Gauntlet 4 has no sound for: the dragon's head struck (a new pitch each

@@ -31,6 +31,8 @@ extern uint64_t audio_clock;
 int     audio_music_playing(void);
 extern int audio_music_gain;
 void    audio_music_pause(int on);       /* the game's pause */
+int     audio_music_paused(void);      /* the music channel paused with the game */
+void    audio_music_duck(int on);       /* 12 dB quieter while on (the game's music command 6 / 7) */
 void    audio_music_fade(int samples);   /* fade out over that many samples, then stop */
 extern int audio_vol_music, audio_vol_sfx, audio_vol_voice;   /* 0-10 */
 extern int audio_gain;
